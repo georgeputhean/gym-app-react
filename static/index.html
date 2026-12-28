@@ -458,7 +458,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
 
   return (
     <div style={{ fontFamily: "'DM Mono', 'Courier New', monospace", background: "#0A0A0A", minHeight: "100vh", color: "#E8E8E0", paddingBottom: 80 }}>
-      {celebration && <Fireworks colors={["#FFB800", day.color, "#00E87A", CZ, "#00C2FF"]} />}
+      {celebration && <Fireworks colors={["#FFB800", day.color, "#00E87A", ACCENT, "#00C2FF"]} />}
       {celebration && <PBBanner celebration={celebration} color={day.color} />}
       {timer && <RestTimer seconds={timer} color={day.color} onClose={() => { setTimer(null); setNextTarget(null); }} onGo={() => {
         setTimer(null);
