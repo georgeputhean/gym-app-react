@@ -12,8 +12,8 @@
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="../plan-template.js"></script>
-<script src="../insights.js"></script>
+<script src="../plan-template.js?v=2"></script>
+<script src="../insights.js?v=1"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -52,7 +52,7 @@ if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
 
 // Soft gate only — this file is public and the passcode is visible in source.
 // It stops casual browsing, not a determined actor. Change this string to your own.
-const ADMIN_PASSCODE = "coachz-admin";
+const ADMIN_PASSCODE = "coachs-take-admin";
 
 function deepClone(obj) { return JSON.parse(JSON.stringify(obj)); }
 
@@ -67,7 +67,7 @@ function arrRemove(arr, idx) { const n = arr.slice(); n.splice(idx, 1); return n
 function arrUpdate(arr, idx, patch) { const n = arr.slice(); n[idx] = Object.assign({}, n[idx], patch); return n; }
 
 function blankItem() {
-  return { label: "New Exercise", detail: "", tip: "", coachZ: "", avoid: "", sets: 3, restSeconds: 60 };
+  return { label: "New Exercise", detail: "", tip: "", coachTake: "", avoid: "", sets: 3, restSeconds: 60 };
 }
 function blankSection() {
   return { name: "NEW SECTION", badge: "", note: "", isStrength: false, items: [] };
@@ -151,7 +151,7 @@ function ItemEditor({ item, isStrength, onChange, onRemove, onMove, isFirst, isL
         </div>
       </div>
       <textarea className="gym" rows={2} value={item.tip || ""} placeholder="Technique tip" onChange={(e) => onChange({ tip: e.target.value })} style={{ marginBottom: 6 }} />
-      <textarea className="gym" rows={2} value={item.coachZ || ""} placeholder="Coach cue (optional)" onChange={(e) => onChange({ coachZ: e.target.value })} style={{ marginBottom: 6 }} />
+      <textarea className="gym" rows={2} value={item.coachTake || ""} placeholder="Coach's take (optional)" onChange={(e) => onChange({ coachTake: e.target.value })} style={{ marginBottom: 6 }} />
       <textarea className="gym" rows={2} value={item.avoid || ""} placeholder="Avoid (optional)" onChange={(e) => onChange({ avoid: e.target.value })} />
       {isStrength && (
         <React.Fragment>
@@ -274,7 +274,7 @@ function PlanEditor({ user, onSaved }) {
     try {
       const parsed = JSON.parse(jsonText);
       if (!parsed || !Array.isArray(parsed.days)) throw new Error("Plan must have a 'days' array.");
-      setPlan(parsed);
+      setPlan(window.normalizePlan(parsed));
       setJsonErr("");
     } catch (e) { setJsonErr(e.message); }
   }
@@ -355,7 +355,7 @@ function AdminApp() {
     let unsub = null;
     authReady.then(() => {
       unsub = db.collection("users").orderBy("username").onSnapshot((snap) => {
-        setUsers(snap.docs.map((d) => Object.assign({ slug: d.id }, d.data())));
+        setUsers(snap.docs.map((d) => Object.assign({ slug: d.id }, d.data(), { plan: window.normalizePlan(d.data().plan) })));
       }, (e) => { console.error(e); setUsers([]); });
     });
     return () => { if (unsub) unsub(); };
