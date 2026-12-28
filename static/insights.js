@@ -172,6 +172,10 @@
   function plannedRows(days) { return strengthItems(days).map((x) => ({ label: x.label, key: x.key, sets: x.sets })); }
 
   // ─── History ───
+  function parseSet(s) {
+    const w = parseFloat(s.w), r = parseInt(s.r, 10);
+    return { w: isFinite(w) && w > 0 ? w : null, r: isFinite(r) && r > 0 ? r : null };
+  }
   // Flattens the log into completed sets, oldest first. Entries saved since names were
   // stamped carry `n`; older ones can only be resolved through the current plan layout.
   function buildHistory(log, days) {
@@ -183,10 +187,7 @@
       Object.keys(entries).forEach((exId) => {
         const label = (entries[exId] && entries[exId].n) || byId[exId];
         if (!label) return; // logged under a plan layout that no longer exists
-        const sets = (entries[exId].sets || []).filter((s) => s && s.done).map((s) => {
-          const w = parseFloat(s.w), r = parseInt(s.r, 10);
-          return { w: isFinite(w) && w > 0 ? w : null, r: isFinite(r) && r > 0 ? r : null };
-        });
+        const sets = (entries[exId].sets || []).filter((s) => s && s.done).map(parseSet);
         if (sets.length) out.push({ date, key: exKeyFromLabel(label), label: cleanLabel(label), sets });
       });
     });
@@ -196,11 +197,17 @@
   function e1rm(w, r) { return !w || !r ? null : r === 1 ? w : w * (1 + r / 30); } // Epley
 
   // Heaviest weight wins, ties broken by reps. Weightless sets rank below any weighted set.
+  // Used for the PB badge and the PB fireworks, so the two always agree.
   function isBetterSet(a, b) {
+    if (!a) return false;
     if (!b) return true;
     if ((a.w === null) !== (b.w === null)) return a.w !== null;
     if (a.w !== b.w) return a.w > b.w;
     return a.r > b.r;
+  }
+  function bestSetOf(sets) { // best completed set in raw log form
+    return (sets || []).filter((s) => s && s.done).map(parseSet).filter((s) => s.r !== null)
+      .reduce((best, s) => (isBetterSet(s, best) ? s : best), null);
   }
   function bestSets(history) {
     const out = {};
@@ -306,7 +313,7 @@
   window.Insights = {
     itemSets, isStrengthSection, exKeyFromLabel, cleanLabel, exIdOf, strengthItems, addDays, dayNumber, weekStart,
     PLATES, BARS, barTypeFor, platesPerSide, MUSCLES, MUSCLE_KEYS, musclesFor, overridesFrom, setsPerMuscle, plannedRows,
-    buildHistory, e1rm, bestSets, METRICS, exerciseSeries, bodySeries, movingAverage, weekInsights, weekStreak,
+    buildHistory, e1rm, isBetterSet, bestSetOf, bestSets, METRICS, exerciseSeries, bodySeries, movingAverage, weekInsights, weekStreak,
     withDefaults, targetFor,
   };
 })();
