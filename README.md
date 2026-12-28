@@ -11,13 +11,15 @@ A gym tracker served as plain static files. There is no build step: React and Ba
   - *Graphs*: estimated 1RM, max weight, volume and reps per exercise; body stats with a moving average; training calendar
   - *Muscles*: body map for the last 7 days, the whole plan or one day
   - *Settings*: rest notifications, bar weights and plates, weekly set targets (saved per device)
-- **Admin** (`/admin/`): create users and edit plans, including each exercise's bar and muscles
+- **Accounts**: email or Google sign-in, coach codes, sync across devices, account deletion
+- **Admin** (`/admin/`): create profiles, send coach codes and edit plans, including each exercise's bar and muscles
 
 ## Files
 
 - `static/index.html`: the app
 - `static/insights.js`: training maths, no UI
 - `static/plan-template.js`: the default plan
+- `static/sync.js`, `static/cloud.js`: accounts and sync, see below
 - `static/sw.js`: shows rest notifications (no caching)
 
 ## Run
@@ -31,3 +33,28 @@ npx serve static -p 5500
 ```bash
 npm test
 ```
+
+## Accounts
+
+People can train without an account. Signing up moves the workouts on that device into the account and backs them up. Signing in to an existing account loads its workouts and leaves the device's own ones separate until you add them.
+
+- `static/cloud.js`: Firebase sign-in and storage
+- `static/sync.js`: how changes from several devices are combined, no UI
+- `firestore.rules`: who may read and write what. Admins can see names, emails and plans, but not workouts or body stats
+
+### Firebase setup
+
+1. **Authentication → Sign-in method**: turn on Email/Password and Google. Sign in with Apple needs a paid Apple Developer account; once it is on, set `apple: true` in `static/cloud.js`.
+2. **Authentication → Settings → Authorized domains**: add the domain the app is served from.
+3. Publish the site and `firestore.rules` at the same time. The old app stops syncing under the new rules, and new accounts can't be saved under the old ones. Keep a copy of the current rules first.
+4. Open `/admin/`, log in, and add the ID it shows to the `admins` collection in Firestore.
+5. For each existing user, open their profile in `/admin/` and create a code. It carries over their plan and earlier workouts.
+6. When everyone has moved, delete the `gymAppSync` collection. It holds the old copies of everyone's history, which deleting an account doesn't remove.
+
+### Local Firebase
+
+```bash
+npm run emulators
+```
+
+This needs Java. Then run `localStorage.cz_emulator = "1"` in the browser console on localhost and reload.

@@ -1,1 +1,1 @@
-{"name":"gym-app","version":"1.0.0","private":true,"scripts":{"test":"node --test tests/*.test.js"},"devDependencies":{"gh-pages":"^6.3.0"}}
+{"name":"gym-app","version":"1.0.0","private":true,"scripts":{"test":"node --test tests/*.test.js","emulators":"npx firebase-tools@13 emulators:start --project demo-gym --only auth,firestore"},"devDependencies":{"gh-pages":"^6.3.0"}}
