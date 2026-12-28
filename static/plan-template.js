@@ -1,7 +1,8 @@
 // ─────────────────────────────────────────────────────────────
 // Shared workout-plan template + helpers for the gym app.
 // Loaded by both index.html and admin/index.html; exposes
-// window.DEFAULT_PLAN (the seed/fallback plan) and
+// window.DEFAULT_PLAN (the seed/fallback plan), window.normalizePlan
+// (upgrades plans saved with older field names) and
 // window.slugifyUsername (username → Firestore-safe doc id).
 //
 // PHASE: Lean V-taper cut — 80kg → 75kg (Oct 5) → 70kg (Dec).
@@ -10,7 +11,7 @@
 // Mon/Tue/Thu/Fri 6:15–7:45am · Sat 7:00–8:15am (gym opens 7 on Sat).
 // ─────────────────────────────────────────────────────────────
 (function () {
-const CZ = "#B388FF"; // Coach Z accent
+const ACCENT = "#B388FF"; // Coach's Take accent
 
 // Shared copy blocks — keeps the effort/progression rules identical on every day.
 const EFFORT_UPPER = "Rest as prescribed. Last set of every lift to 0–1 reps in reserve; leave ~2 in reserve on the sets before it so form and bar speed stay clean. In a deficit that final-set effort — not the calories you burn lifting — is what protects muscle. DOUBLE PROGRESSION: when every set hits the TOP of the rep range with clean form, add 5lbs next session. WEEK 1 IS LOAD-FINDING — leave 2–3 in reserve everywhere and let the loads climb from week 2. Holding or adding load week-to-week is your #1 proof muscle is being retained, so log every set.";
@@ -48,7 +49,7 @@ const days = [
             detail: "4×6–8 · 120s rest · START: 55–65lbs, find it in week 1",
             sets: 4, restSeconds: 120,
             tip: "Bench at 30°, not 45° — any higher and it becomes a shoulder press. Elbows ~45° from the torso, feet driving into the floor, bar to the upper chest.",
-            coachZ: "Visualize the upper chest doing the work before you unrack. 3-second lowering on every rep. Between sets, 10s of hard pec flexing to keep the connection lit.",
+            coachTake: "Visualize the upper chest doing the work before you unrack. 3-second lowering on every rep. Between sets, 10s of hard pec flexing to keep the connection lit.",
             avoid: "Do not bounce the bar off the chest or grind ugly reps past form breakdown.",
           },
           {
@@ -56,7 +57,7 @@ const days = [
             detail: "4×8–10 · 90s rest",
             sets: 4, restSeconds: 90,
             tip: "Grip just outside shoulder width, thumbs over the bar. Pull to the collarbone by driving the elbows DOWN, not by pulling with the hands. Slow 3s return, full stretch at the top.",
-            coachZ: "Every rep here is width. Think elbows into your back pockets. Hold the bottom squeeze one full second and feel the lats spread.",
+            coachTake: "Every rep here is width. Think elbows into your back pockets. Hold the bottom squeeze one full second and feel the lats spread.",
             avoid: "Do not lean back past ~15° — that turns it into a row and steals the width work.",
           },
           {
@@ -64,7 +65,7 @@ const days = [
             detail: "3×10–12 · 75s rest",
             sets: 3, restSeconds: 75,
             tip: "Chest stays glued to the pad — that is the entire point of the machine, it takes the lower back out of the equation. Pull to the lower ribs, 1s squeeze.",
-            coachZ: "Upper-back thickness is what holds the posture that makes a V-taper visible with a shirt on. Retract the shoulder blades HARD at the end of every rep.",
+            coachTake: "Upper-back thickness is what holds the posture that makes a V-taper visible with a shirt on. Retract the shoulder blades HARD at the end of every rep.",
             avoid: "Do not shrug the weight up or let the chest come off the pad to move more load.",
           },
           {
@@ -72,7 +73,7 @@ const days = [
             detail: "3×10–12 · 75s rest · START: 25–30lb DBs",
             sets: 3, restSeconds: 75,
             tip: "Dumbbells in line with the lower chest at the bottom, press up and slightly inward. Full stretch at the bottom is where the stimulus lives.",
-            coachZ: "Squeeze the pecs hard at the top before lowering. Own the contraction; the dumbbells are just along for the ride.",
+            coachTake: "Squeeze the pecs hard at the top before lowering. Own the contraction; the dumbbells are just along for the ride.",
             avoid: "Do not let the lower back arch off the bench or the dumbbells drift out wide.",
           },
           {
@@ -80,7 +81,7 @@ const days = [
             detail: "4×12–15 · 45s rest · START: lowest pin, 10–15lbs",
             sets: 4, restSeconds: 45,
             tip: "Low pulley behind you, lean 5° away, lead with the elbow, stop at shoulder height. Cables keep tension on at the bottom where dumbbells give you nothing.",
-            coachZ: "Laterals get hit three times this week — Monday, Thursday, Saturday — because wide delts are the fastest visual return available while you lean out. After the final set, 15 top-half partials to finish the lateral head.",
+            coachTake: "Laterals get hit three times this week — Monday, Thursday, Saturday — because wide delts are the fastest visual return available while you lean out. After the final set, 15 top-half partials to finish the lateral head.",
             avoid: "Do not shrug at the top — that is the traps stealing the work. Do not swing the stack.",
           },
           {
@@ -88,7 +89,7 @@ const days = [
             detail: "3×12–15 · 45s rest · START: 25–30lbs stack",
             sets: 3, restSeconds: 45,
             tip: "Elbows pinned to the ribs the entire set. Spread the rope apart at the bottom, 1s lockout, controlled return.",
-            coachZ: "The lockout squeeze IS the rep; everything else is travel. Hold it one full second every time.",
+            coachTake: "The lockout squeeze IS the rep; everything else is travel. Hold it one full second every time.",
             avoid: "Do not let the elbows flare or drift forward — that turns it into a press.",
           },
         ],
@@ -143,7 +144,7 @@ const days = [
             detail: "4×6–8 · 150s rest · START: 95–115lbs, find it in week 1",
             sets: 4, restSeconds: 150,
             tip: "Brace hard before you descend — big breath into the belly, not the chest. Break at the hips and knees together, go to a depth you can control with a neutral spine.",
-            coachZ: "150s rest is not laziness, it is the point. This lift only protects muscle if the last set is still heavy and still clean. Sit down, breathe, then go.",
+            coachTake: "150s rest is not laziness, it is the point. This lift only protects muscle if the last set is still heavy and still clean. Sit down, breathe, then go.",
             avoid: "Do not let the knees cave in, and do not chase depth you cannot hold position through.",
           },
           {
@@ -151,7 +152,7 @@ const days = [
             detail: "3×8–10 · 120s rest · START: 75–95lbs",
             sets: 3, restSeconds: 120,
             tip: "Soft knees, push the hips STRAIGHT back, bar dragging the thighs. Stop when the hamstrings run out of stretch — not when the bar reaches the floor.",
-            coachZ: "Feel the hamstrings load like a rubber band on the way down. Three-second lowering, then drive the hips forward hard.",
+            coachTake: "Feel the hamstrings load like a rubber band on the way down. Three-second lowering, then drive the hips forward hard.",
             avoid: "Do not round the lower back to reach lower. Range comes from the hamstrings, not the spine.",
           },
           {
@@ -159,7 +160,7 @@ const days = [
             detail: "3×12–15 · 90s rest",
             sets: 3, restSeconds: 90,
             tip: "Feet mid-platform, shoulder width. Bring the knees toward the armpits as far as the lower back stays flat against the pad. Higher reps here — the joints have already done their heavy work on squats.",
-            coachZ: "This is where you spend the effort you saved on squats. Last set to 1–2 in reserve and it will be genuinely unpleasant. That is correct.",
+            coachTake: "This is where you spend the effort you saved on squats. Last set to 1–2 in reserve and it will be genuinely unpleasant. That is correct.",
             avoid: "Never lock the knees out hard at the top, and never let the hips curl off the seat.",
           },
           {
@@ -167,7 +168,7 @@ const days = [
             detail: "3×12–15 · 60s rest",
             sets: 3, restSeconds: 60,
             tip: "Seated beats lying here — the hip position puts the hamstrings under a better stretch. 1s squeeze at the bottom, slow 3s return.",
-            coachZ: "Hamstrings are what stop legs looking flat from the side once you lean out. Squeeze every rep like you mean it.",
+            coachTake: "Hamstrings are what stop legs looking flat from the side once you lean out. Squeeze every rep like you mean it.",
             avoid: "Do not let the hips lift off the seat to finish reps.",
           },
           {
@@ -175,7 +176,7 @@ const days = [
             detail: "3×12–15 · 45s rest",
             sets: 3, restSeconds: 45,
             tip: "Full stretch at the bottom, 2s pause at the top. Calves respond to time under tension, not to bouncing.",
-            coachZ: "Two-second holds. If it does not burn by rep 10 you are bouncing, not lifting.",
+            coachTake: "Two-second holds. If it does not burn by rep 10 you are bouncing, not lifting.",
             avoid: "Do not bounce out of the bottom on the Achilles tendon.",
           },
         ],
@@ -229,7 +230,7 @@ const days = [
             detail: "4×6–8 · 120s rest · use the assist machine to reach 6–8 clean reps",
             sets: 4, restSeconds: 120,
             tip: "Grip slightly outside shoulder width. Start from a dead hang, drive the elbows down and back, chin clears the bar. If you cannot get 6, use the assist machine and reduce the assistance weekly — that IS the progression.",
-            coachZ: "The best lat-width exercise in the building. Every week you take 10lbs off the assist stack is a week the taper got wider.",
+            coachTake: "The best lat-width exercise in the building. Every week you take 10lbs off the assist stack is a week the taper got wider.",
             avoid: "No kipping, no swinging. Half a clean rep beats a full ugly one.",
           },
           {
@@ -237,7 +238,7 @@ const days = [
             detail: "3×8–10 · 90s rest · START: 25–30lb DBs",
             sets: 3, restSeconds: 90,
             tip: "Back supported, dumbbells start at ear height, press up and slightly together. Do not lock out hard at the top — stop just short and keep the delts loaded.",
-            coachZ: "Front delts give the shoulder its depth from the side. Press with the elbows, not the hands.",
+            coachTake: "Front delts give the shoulder its depth from the side. Press with the elbows, not the hands.",
             avoid: "Do not arch the lower back to press heavier — that is a decline press with extra steps.",
           },
           {
@@ -245,7 +246,7 @@ const days = [
             detail: "3×10–12 · 75s rest",
             sets: 3, restSeconds: 75,
             tip: "Neutral, palms-facing handles put the lats in their strongest line. Pull to the lower ribs, 1s squeeze, 3s return.",
-            coachZ: "Chest on the pad, elbows tight to the body. You should feel this under the armpit — that is the lat, not the arm.",
+            coachTake: "Chest on the pad, elbows tight to the body. You should feel this under the armpit — that is the lat, not the arm.",
             avoid: "Do not yank with the lower back or let the shoulders roll forward at the stretch.",
           },
           {
@@ -253,7 +254,7 @@ const days = [
             detail: "4×12–15 · 45s rest · low pulley, light weight",
             sets: 4, restSeconds: 45,
             tip: "Stand side-on to a low pulley and take the handle with the FAR hand so the cable crosses your body, then raise up and out on a Y-line to shoulder height. Starting across the body gives the lateral delt a stretch a dumbbell can never reach.",
-            coachZ: "This ranks at the top of Jeff Nippard's lateral-delt picks, and the reason is the stretch — it is the deepest loaded stretch you can get on a side delt. Go lighter than your ego wants and hold the top for a full second.",
+            coachTake: "This ranks at the top of Jeff Nippard's lateral-delt picks, and the reason is the stretch — it is the deepest loaded stretch you can get on a side delt. Go lighter than your ego wants and hold the top for a full second.",
             avoid: "Do not turn it into a front raise. The path is out to the side and slightly forward, never straight ahead.",
           },
           {
@@ -261,7 +262,7 @@ const days = [
             detail: "3×12–15 · 45s rest",
             sets: 3, restSeconds: 45,
             tip: "High pulley, rope or straight bar, arms locked nearly straight. Drive down to the thighs using only the lats. Torso stays still.",
-            coachZ: "Pure lat isolation with zero bicep involvement. Biceps are usually what fail first on width work, so this is the movement that finishes the lats properly.",
+            coachTake: "Pure lat isolation with zero bicep involvement. Biceps are usually what fail first on width work, so this is the movement that finishes the lats properly.",
             avoid: "Do not bend the elbows — the moment you do, it becomes a pushdown.",
           },
           {
@@ -269,7 +270,7 @@ const days = [
             detail: "3×10–12 · 45s rest · START: 15–17.5lb DBs",
             sets: 3, restSeconds: 45,
             tip: "Bench at 45–60°, arms hanging straight down behind the torso. That stretched start is why this beats a standing curl.",
-            coachZ: "Let the arms hang fully at the bottom — the stretch position is where the long head of the bicep actually grows.",
+            coachTake: "Let the arms hang fully at the bottom — the stretch position is where the long head of the bicep actually grows.",
             avoid: "Do not let the elbows swing forward to start the rep.",
           },
         ],
@@ -323,7 +324,7 @@ const days = [
             detail: "3×5 · 150s rest · START: 135–155lbs, find it in week 1",
             sets: 3, restSeconds: 150,
             tip: "Stand tall inside the bar, hips back, chest up, lats squeezed. Push the floor away rather than pulling the bar up. Reset the brace between every rep.",
-            coachZ: "Three sets of five. Heavy, clean, done. This lift exists to hold your total-body strength while you diet, not to be a workout by itself.",
+            coachTake: "Three sets of five. Heavy, clean, done. This lift exists to hold your total-body strength while you diet, not to be a workout by itself.",
             avoid: "Never round the lower back. If the back rounds, the set is over — no exceptions.",
           },
           {
@@ -331,7 +332,7 @@ const days = [
             detail: "3×8–10 per leg · 90s rest · bodyweight or light DBs",
             sets: 3, restSeconds: 90,
             tip: "Rear foot on a bench, front foot far enough forward that the front shin stays roughly vertical. Leaning the torso slightly forward loads the glute; staying upright loads the quad.",
-            coachZ: "The most honest exercise in the program — it will find every imbalance you have. Start at bodyweight and add dumbbells once 10 clean reps a side is easy.",
+            coachTake: "The most honest exercise in the program — it will find every imbalance you have. Start at bodyweight and add dumbbells once 10 clean reps a side is easy.",
             avoid: "Do not let the front knee cave inward, and do not push off the back foot.",
           },
           {
@@ -339,7 +340,7 @@ const days = [
             detail: "3×10–12 · 75s rest",
             sets: 3, restSeconds: 75,
             tip: "Shoulder blades on the bench, chin tucked, drive through the heels. Full lockout with a hard 1s glute squeeze, ribs down — do not finish the rep with your lower back.",
-            coachZ: "One-second squeeze at the top of every single rep. Glutes are a posture muscle as much as a shape muscle; they change how you stand.",
+            coachTake: "One-second squeeze at the top of every single rep. Glutes are a posture muscle as much as a shape muscle; they change how you stand.",
             avoid: "Do not hyperextend the lower back at the top to fake extra range.",
           },
           {
@@ -347,7 +348,7 @@ const days = [
             detail: "3×12–15 · 60s rest",
             sets: 3, restSeconds: 60,
             tip: "Hips flat on the pad, curl all the way to the glutes, 3s return. Point the toes toward your shins to keep the calves out of it.",
-            coachZ: "Second hamstring session of the week. Hamstrings recover fast — train them twice and they will take it.",
+            coachTake: "Second hamstring session of the week. Hamstrings recover fast — train them twice and they will take it.",
             avoid: "Do not let the hips pop up off the pad to finish reps.",
           },
           {
@@ -355,7 +356,7 @@ const days = [
             detail: "3×15–20 · 45s rest",
             sets: 3, restSeconds: 45,
             tip: "Seated hits the soleus, which Tuesday's standing version misses. Full stretch, 2s pause at the top.",
-            coachZ: "Higher reps than Tuesday on purpose — the soleus is almost entirely slow-twitch and wants the volume.",
+            coachTake: "Higher reps than Tuesday on purpose — the soleus is almost entirely slow-twitch and wants the volume.",
             avoid: "Do not bounce. Ever, on calves.",
           },
         ],
@@ -410,7 +411,7 @@ const days = [
             detail: "3×6–8 · 120s rest · START: 55–65lbs",
             sets: 3, restSeconds: 120,
             tip: "Squeeze the glutes and brace the abs before you press — standing means your core pays for any sloppiness. Bar path close to the face, finish with the bar over the mid-foot.",
-            coachZ: "The one genuinely heavy press of the day. Everything after this is detail work.",
+            coachTake: "The one genuinely heavy press of the day. Everything after this is detail work.",
             avoid: "Do not lean back to press the bar around your head. Move the head back, not the bar forward.",
           },
           {
@@ -418,7 +419,7 @@ const days = [
             detail: "4×12–15 · 45s rest · START: 10–12.5lb DBs · last set is a drop set",
             sets: 4, restSeconds: 45,
             tip: "Lean 5° forward, lead with the elbows, stop at shoulder height. On the LAST set only: go to failure, immediately drop to the next lighter pair, go to failure again.",
-            coachZ: "Third lateral session this week — Monday cables, Thursday Y-raises, today dumbbells. Three angles, one goal: the wider the shoulders, the smaller the waist reads. This is the highest-leverage exercise in the whole program for the look you want.",
+            coachTake: "Third lateral session this week — Monday cables, Thursday Y-raises, today dumbbells. Three angles, one goal: the wider the shoulders, the smaller the waist reads. This is the highest-leverage exercise in the whole program for the look you want.",
             avoid: "Do not shrug or swing. If the traps are burning, the weight is too heavy.",
           },
           {
@@ -426,7 +427,7 @@ const days = [
             detail: "3×15–20 · 45s rest · rope at eye height",
             sets: 3, restSeconds: 45,
             tip: "Rope at eye height, pull toward the forehead and rotate the hands so the knuckles finish facing behind you. High reps, light weight, 1s hold.",
-            coachZ: "Rear delts and external rotators. This is what keeps the shoulders sitting BACK — and posture is genuinely half of how lean you look in a shirt.",
+            coachTake: "Rear delts and external rotators. This is what keeps the shoulders sitting BACK — and posture is genuinely half of how lean you look in a shirt.",
             avoid: "Do not go heavy enough that the lats and traps take over.",
           },
           {
@@ -434,7 +435,7 @@ const days = [
             detail: "3×10–12 · 60s rest · START: 40–50lbs",
             sets: 3, restSeconds: 60,
             tip: "Elbows pinned at the sides, full extension at the bottom, 3s lowering. The EZ bar angle is easier on the wrists than a straight bar.",
-            coachZ: "No body english. If the hips are moving, the biceps have stopped working.",
+            coachTake: "No body english. If the hips are moving, the biceps have stopped working.",
             avoid: "Do not swing the weight up or let the elbows travel forward.",
           },
           {
@@ -442,7 +443,7 @@ const days = [
             detail: "3×10–12 · 60s rest",
             sets: 3, restSeconds: 60,
             tip: "Face away from a low-to-mid pulley, rope overhead, elbows pointed forward and fixed. The overhead position stretches the long head — the part that gives the arm thickness from behind.",
-            coachZ: "Deep stretch at the bottom, full lockout at the top. The long head is two-thirds of the tricep and this is the only position that properly loads it.",
+            coachTake: "Deep stretch at the bottom, full lockout at the top. The long head is two-thirds of the tricep and this is the only position that properly loads it.",
             avoid: "Do not let the elbows flare out wide or drift down.",
           },
           {
@@ -450,7 +451,7 @@ const days = [
             detail: "2×12–15 each · 45s rest after the pair",
             sets: 2, restSeconds: 45,
             tip: "Hammer curls straight into rope pushdowns with no rest between them, then rest 45s. Neutral-grip curls hit the brachialis, which pushes the bicep up and makes the arm look wider from the front.",
-            coachZ: "The finisher. Two rounds, full pump, then get to the bike. It is a superset because we are buying back minutes for the conditioning block.",
+            coachTake: "The finisher. Two rounds, full pump, then get to the bike. It is a superset because we are buying back minutes for the conditioning block.",
             avoid: "Do not let form fall apart chasing the burn.",
           },
         ],
@@ -468,7 +469,7 @@ const days = [
         name: "CORE & COOLDOWN",
         badge: "7 min",
         items: [
-          { label: "🅩 Posing Practice", detail: "5 min · mirror or phone camera", tip: "Coach Z's Saturday ritual: front lat spread (10s), front double-bicep (10s), side chest (10s), vacuum pose (15s) — two rounds each. Flexing under weekly fatigue hardens the physique and shows you exactly where the taper is developing. Film it monthly; the camera tracks fat loss far better than the scale.", highlight: true },
+          { label: "Posing Practice", detail: "5 min · mirror or phone camera", tip: "Coach's take — the Saturday ritual: front lat spread (10s), front double-bicep (10s), side chest (10s), vacuum pose (15s) — two rounds each. Flexing under weekly fatigue hardens the physique and shows you exactly where the taper is developing. Film it monthly; the camera tracks fat loss far better than the scale.", highlight: true },
           { label: "Stomach Vacuum (ADIM)", detail: "3×15s", tip: "Full exhale, navel to spine." },
           { label: "Full Body Static Stretch", detail: "2 min", tip: "Delts, lats, chest, hip flexors, hamstrings. 20–30s each." },
         ],
@@ -492,7 +493,7 @@ const dailyLayer = [
   { icon: "🥘", title: "Indian Protein Playbook", body: "Hitting 170g on a desi diet: soy chunks (52g/100g, the cheapest protein there is), paneer (18g/100g), Greek yogurt or hung curd (10g/100g), dal and rice as a complete combo, eggs, chicken. The hidden deficit-killers are ghee and cooking oil — a tablespoon is 120 kcal, and four of them is your entire day's margin." },
 ];
 
-const coachZPrinciples = [
+const coachPrinciples = [
   { num: "01", title: "Laterals Three Times a Week", body: "Monday cables, Thursday cross-body Y-raises, Saturday dumbbells. Side delts are the highest-leverage muscle you have for the look you are after: the wider the shoulders, the smaller the waist reads, and that ratio is what makes a lean physique look built." },
   { num: "02", title: "Every Upper Day Is a Lat Day", body: "Pulldowns Monday, pull-ups and straight-arm pulldowns Thursday, face pulls Saturday. Lats are the other half of the V — width you build while the fat comes off, so the taper is already there when you get lean." },
   { num: "03", title: "Guard the Waist", body: "No weighted side bends, no loaded oblique twists — they build exactly the thickness you are trying to lose. Vacuums, planks and leg raises only. The vacuum is the one piece of waist training that genuinely changes how the midsection sits." },
@@ -514,15 +515,34 @@ const weekMap = [
   window.DEFAULT_PLAN = {
     branding: {
       title: "TRAINING APP",
-      accentColor: CZ,
-      gymLabel: "CRUNCH HUNTINGDON VALLEY · LEAN V-TAPER × COACH Z",
+      accentColor: ACCENT,
+      gymLabel: "CRUNCH HUNTINGDON VALLEY · LEAN V-TAPER × COACH'S TAKE",
       statsLine: "80KG → 75KG BY OCT 5 → 70KG BY DEC",
       showMethodTab: true,
     },
     days: days,
     dailyLayer: dailyLayer,
-    principles: coachZPrinciples,
+    principles: coachPrinciples,
     weekMap: weekMap,
+  };
+
+  // Plans saved before the "Coach's Take" rename still carry the old field name
+  // and wording in Firestore/localStorage; convert them whenever they are loaded.
+  function normalizeText(s) {
+    return s
+      .replace(/🅩\s*/gu, "")
+      .replace(/coach\s?z(?:'s)?(?![a-z])/gi, (m) => (m === m.toUpperCase() ? "COACH'S TAKE" : "Coach's take"));
+  }
+  window.normalizePlan = function normalize(v) {
+    if (typeof v === "string") return normalizeText(v);
+    if (Array.isArray(v)) return v.map(normalize);
+    if (!v || typeof v !== "object") return v;
+    const out = {};
+    Object.keys(v).forEach((k) => {
+      if (k !== "coachZ") out[k] = normalize(v[k]);
+      else if (!v.coachTake) out.coachTake = normalize(v[k]);
+    });
+    return out;
   };
 
   window.slugifyUsername = function (name) {

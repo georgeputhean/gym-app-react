@@ -15,7 +15,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
-<script src="plan-template.js"></script>
+<script src="plan-template.js?v=2"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -169,9 +169,9 @@ function WorkoutApp({ username, plan, onSignOut }) {
   const days = plan.days;
   const weekMap = plan.weekMap || [];
   const dailyLayer = plan.dailyLayer || [];
-  const coachZPrinciples = plan.principles || [];
+  const coachPrinciples = plan.principles || [];
   const branding = plan.branding || {};
-  const CZ = branding.accentColor || "#B388FF";
+  const ACCENT = branding.accentColor || "#B388FF";
   const nsKey = (k) => k + "__" + username;
 
   const [activeDay, setActiveDay] = useState((days[0] && days[0].id) || "mon");
@@ -365,7 +365,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
         <div style={{ maxWidth: 700, margin: "0 auto" }}>
           <div style={{ fontSize: 10, letterSpacing: 4, color: "#555", marginBottom: 6 }}>{branding.gymLabel || "TRAINING APP"}</div>
           <h1 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 32, letterSpacing: 3, lineHeight: 1, color: "#fff" }}>
-            {branding.title || "TRAINING APP"} <span style={{ color: CZ }}>🅩</span>
+            {branding.title || "TRAINING APP"}
           </h1>
           <div style={{ fontSize: 10, color: "#555", marginTop: 6, letterSpacing: 1.5 }}>
             {branding.statsLine ? branding.statsLine + " · " : ""}{new Date().toLocaleDateString(undefined,{weekday:"long",month:"short",day:"numeric"})}
@@ -393,11 +393,11 @@ function WorkoutApp({ username, plan, onSignOut }) {
       <div style={{ background: "#0D0D0D", padding: "10px 24px", borderBottom: "1px solid #1A1A1A", position: "sticky", top: 0, zIndex: 20 }}>
         <div style={{ maxWidth: 700, margin: "0 auto", display: "flex", gap: 6 }}>
           {[["workouts", "💪 TRAIN"], ["daily", "📊 DAILY"], ["system", "🔥 BURN MAP"]]
-            .concat(branding.showMethodTab !== false && coachZPrinciples.length ? [["coachz", "🅩 METHOD"]] : [])
+            .concat(branding.showMethodTab !== false && coachPrinciples.length ? [["coachtake", "COACH'S TAKE"]] : [])
             .map(([v, lbl]) => (
             <button key={v} className="view-btn" onClick={() => setView(v)}
               style={{ flex: 1, padding: "13px 4px", borderRadius: 6, fontSize: 9, letterSpacing: 1,
-                background: view === v ? (v === "coachz" ? CZ : "#E8E8E0") : "#1A1A1A",
+                background: view === v ? (v === "coachtake" ? ACCENT : "#E8E8E0") : "#1A1A1A",
                 color: view === v ? "#000" : "#666", fontWeight: 500 }}>{lbl}</button>
           ))}
         </div>
@@ -473,7 +473,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
                       const key = si + "-" + ii;
                       const exId = day.id + "-" + sec.name.slice(0,4) + "-" + ii;
                       const isOpen = expandedEx === key;
-                      const hasTip = item.tip || item.avoid || item.coachZ;
+                      const hasTip = item.tip || item.avoid || item.coachTake;
                       const nSets = itemSets(item);
                       const mode = exMode[exId] || "full";
                       const exLog = dayLog[exId];
@@ -579,12 +579,12 @@ function WorkoutApp({ username, plan, onSignOut }) {
 
                           {isOpen && hasTip && !allDone && (
                             <div className="tip-box" style={{ padding: "0 14px 12px", background: day.color + "08" }}>
-                              {item.tip && (<div style={{ marginBottom: (item.coachZ || item.avoid) ? 8 : 0 }}>
+                              {item.tip && (<div style={{ marginBottom: (item.coachTake || item.avoid) ? 8 : 0 }}>
                                 <div style={{ fontSize: 9, letterSpacing: 2, color: day.color, marginBottom: 4 }}>✓ TECHNIQUE</div>
                                 <div style={{ fontSize: 11, color: "#AAA", lineHeight: 1.7 }}>{item.tip}</div></div>)}
-                              {item.coachZ && (<div style={{ marginBottom: item.avoid ? 8 : 0, padding: "8px 10px", background: CZ + "10", borderLeft: "2px solid " + CZ, borderRadius: 3 }}>
-                                <div style={{ fontSize: 9, letterSpacing: 2, color: CZ, marginBottom: 4 }}>🅩 COACH Z</div>
-                                <div style={{ fontSize: 11, color: "#BBB", lineHeight: 1.7 }}>{item.coachZ}</div></div>)}
+                              {item.coachTake && (<div style={{ marginBottom: item.avoid ? 8 : 0, padding: "8px 10px", background: ACCENT + "10", borderLeft: "2px solid " + ACCENT, borderRadius: 3 }}>
+                                <div style={{ fontSize: 9, letterSpacing: 2, color: ACCENT, marginBottom: 4 }}>COACH'S TAKE</div>
+                                <div style={{ fontSize: 11, color: "#BBB", lineHeight: 1.7 }}>{item.coachTake}</div></div>)}
                               {item.avoid && (<div>
                                 <div style={{ fontSize: 9, letterSpacing: 2, color: "#FF6B6B", marginBottom: 4 }}>✗ AVOID</div>
                                 <div style={{ fontSize: 11, color: "#888", lineHeight: 1.7 }}>{item.avoid}</div></div>)}
@@ -739,17 +739,17 @@ function WorkoutApp({ username, plan, onSignOut }) {
         </div>
       )}
 
-      {view === "coachz" && (
+      {view === "coachtake" && (
         <div style={{ maxWidth: 700, margin: "0 auto", padding: "24px 20px 0" }}>
           <div style={{ marginBottom: 20 }}>
-            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 28, letterSpacing: 2, color: CZ, lineHeight: 1 }}>THE COACH Z METHOD</h2>
+            <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 28, letterSpacing: 2, color: ACCENT, lineHeight: 1 }}>COACH'S TAKE</h2>
             <div style={{ fontSize: 10, color: "#666", marginTop: 8, lineHeight: 1.7 }}>
-              Ziad Mansour's aesthetic methodology, woven into every strength exercise (look for the 🅩 tag). The fat-loss structure burns the fat; these cues decide what the physique looks like when it's revealed.
+              The aesthetic methodology woven into every strength exercise (look for the COACH'S TAKE tag). The fat-loss structure burns the fat; these cues decide what the physique looks like when it's revealed.
             </div>
           </div>
-          {coachZPrinciples.map((p, i) => (
-            <div key={i} style={{ display: "flex", gap: 14, background: "#111", border: "1px solid #1E1E1E", borderLeft: "3px solid " + CZ, borderRadius: 8, padding: "14px 16px", marginBottom: 10 }}>
-              <div style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 24, color: CZ + "66", flexShrink: 0, lineHeight: 1 }}>{p.num}</div>
+          {coachPrinciples.map((p, i) => (
+            <div key={i} style={{ display: "flex", gap: 14, background: "#111", border: "1px solid #1E1E1E", borderLeft: "3px solid " + ACCENT, borderRadius: 8, padding: "14px 16px", marginBottom: 10 }}>
+              <div style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 24, color: ACCENT + "66", flexShrink: 0, lineHeight: 1 }}>{p.num}</div>
               <div>
                 <div style={{ fontSize: 12, fontWeight: 500, color: "#DDD", marginBottom: 4 }}>{p.title}</div>
                 <div style={{ fontSize: 10, color: "#777", lineHeight: 1.7 }}>{p.body}</div>
@@ -790,7 +790,7 @@ function UsernameGate({ onLogin }) {
       .then((snap) => {
         if (!snap.exists) { setStatus("error"); setErrorMsg("No such user — ask your coach to create one."); return; }
         const data = snap.data();
-        onLogin(data.username || name, data.plan || window.DEFAULT_PLAN);
+        onLogin(data.username || name, data.plan ? window.normalizePlan(data.plan) : window.DEFAULT_PLAN);
       })
       .catch((e) => { console.error(e); setStatus("error"); setErrorMsg("Couldn't reach the server — try again."); });
   }
@@ -818,7 +818,7 @@ function UsernameGate({ onLogin }) {
 
 function App() {
   const [username, setUsername] = useState(() => loadLS("cz_user", null));
-  const [plan, setPlan] = useState(() => loadLS("cz_user_plan", null));
+  const [plan, setPlan] = useState(() => window.normalizePlan(loadLS("cz_user_plan", null)));
 
   // Refresh the cached plan from the cloud on load, so admin edits reach an already-logged-in user.
   useEffect(() => {
@@ -828,7 +828,7 @@ function App() {
       .then((snap) => {
         if (snap.exists) {
           const data = snap.data();
-          if (data.plan) { saveLS("cz_user_plan", data.plan); setPlan(data.plan); }
+          if (data.plan) { const fresh = window.normalizePlan(data.plan); saveLS("cz_user_plan", fresh); setPlan(fresh); }
         }
       })
       .catch((e) => console.error(e));
