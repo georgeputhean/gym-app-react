@@ -13,6 +13,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="../plan-template.js"></script>
+<script src="../insights.js"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -102,7 +103,36 @@ function PasscodeGate({ onUnlock }) {
   );
 }
 
-function ItemEditor({ item, onChange, onRemove, onMove, isFirst, isLast }) {
+// Which muscles an exercise counts towards. Tap cycles off → main → assisting.
+// Starts from the app's guess; the first change saves an explicit list on the exercise.
+function MuscleEditor({ item, onChange }) {
+  const I = window.Insights;
+  const m = I.musclesFor(item.label, item.muscles);
+  function cycle(k) {
+    const primary = m.primary.filter((x) => x !== k), secondary = m.secondary.filter((x) => x !== k);
+    if (m.primary.includes(k)) secondary.push(k);
+    else if (!m.secondary.includes(k)) primary.push(k);
+    onChange({ muscles: { primary, secondary } });
+  }
+  return (
+    <details style={{ marginTop: 8 }}>
+      <summary style={{ fontSize: 10, color: "#888", cursor: "pointer" }}>
+        Muscles: {m.primary.concat(m.secondary).length ? m.primary.map((k) => I.MUSCLES[k]).join(", ") + (m.secondary.length ? " + " + m.secondary.map((k) => I.MUSCLES[k]).join(", ") : "") : "not recognised, set them here"}
+      </summary>
+      <div style={{ display: "flex", flexWrap: "wrap", gap: 5, marginTop: 8 }}>
+        {I.MUSCLE_KEYS.map((k) => {
+          const main = m.primary.includes(k), helper = m.secondary.includes(k);
+          return <button key={k} onClick={() => cycle(k)} style={{ padding: "5px 8px", borderRadius: 4, fontSize: 10,
+            border: "1px solid " + (main || helper ? "#B388FF" : "#333"), background: main ? "#B388FF" : "transparent", color: main ? "#000" : helper ? "#B388FF" : "#888" }}>
+            {I.MUSCLES[k]}{main ? " · main" : helper ? " · assisting" : ""}</button>;
+        })}
+        {item.muscles && <button onClick={() => onChange({ muscles: null })} style={{ padding: "5px 8px", borderRadius: 4, fontSize: 10, border: "1px dashed #333", background: "transparent", color: "#888" }}>Reset to automatic</button>}
+      </div>
+    </details>
+  );
+}
+
+function ItemEditor({ item, isStrength, onChange, onRemove, onMove, isFirst, isLast }) {
   return (
     <div style={{ background: "#0D0D0D", border: "1px solid #222", borderRadius: 6, padding: 10, marginBottom: 8 }}>
       <div style={{ display: "flex", gap: 6, marginBottom: 8, alignItems: "center" }}>
@@ -123,6 +153,16 @@ function ItemEditor({ item, onChange, onRemove, onMove, isFirst, isLast }) {
       <textarea className="gym" rows={2} value={item.tip || ""} placeholder="Technique tip" onChange={(e) => onChange({ tip: e.target.value })} style={{ marginBottom: 6 }} />
       <textarea className="gym" rows={2} value={item.coachZ || ""} placeholder="Coach cue (optional)" onChange={(e) => onChange({ coachZ: e.target.value })} style={{ marginBottom: 6 }} />
       <textarea className="gym" rows={2} value={item.avoid || ""} placeholder="Avoid (optional)" onChange={(e) => onChange({ avoid: e.target.value })} />
+      {isStrength && (
+        <React.Fragment>
+          <select className="gym" aria-label="Bar for the plates calculator" value={item.bar || ""} onChange={(e) => onChange({ bar: e.target.value })} style={{ marginTop: 6 }}>
+            <option value="">Plates: automatic ({window.Insights.BARS[window.Insights.barTypeFor(Object.assign({}, item, { bar: "" }))] || "no bar"})</option>
+            {Object.keys(window.Insights.BARS).map((b) => <option key={b} value={b}>Plates: {window.Insights.BARS[b]}</option>)}
+            <option value="none">Plates: don't show</option>
+          </select>
+          <MuscleEditor item={item} onChange={onChange} />
+        </React.Fragment>
+      )}
     </div>
   );
 }
@@ -153,7 +193,7 @@ function SectionEditor({ sec, onChange, onRemove, onMove, isFirst, isLast }) {
             <input className="gym" value={sec.note || ""} placeholder="Note" onChange={(e) => onChange({ note: e.target.value })} />
           </div>
           {sec.items.map((it, ii) => (
-            <ItemEditor key={ii} item={it}
+            <ItemEditor key={ii} item={it} isStrength={window.Insights.isStrengthSection(sec)}
               onChange={(patch) => updateItem(ii, patch)}
               onRemove={() => removeItem(ii)}
               onMove={(dir) => moveItem(ii, dir)}
