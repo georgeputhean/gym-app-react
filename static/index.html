@@ -19,6 +19,8 @@
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="plan-template.js?v=2"></script>
 <script src="insights.js?v=1"></script>
+<script src="sync.js?v=1"></script>
+<script src="cloud.js?v=1"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -56,23 +58,90 @@ function saveLS(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { console.error(e); }
 }
 
-// ─── CLOUD SYNC (Firebase) ───
-// Fill in your own Firebase project's web config below (Firebase Console → Project settings →
-// General → Your apps → Web app). These values are safe to embed client-side — they are not secrets.
-const firebaseConfig = {
-  apiKey: "AIzaSyA49unhsaYO9qhfHALJ8ihU6b2JtBJidAE",
-  authDomain: "gym-app-react-b5c43.firebaseapp.com",
-  projectId: "gym-app-react-b5c43",
-  storageBucket: "gym-app-react-b5c43.firebasestorage.app",
-  messagingSenderId: "163722501260",
-  appId: "1:163722501260:web:fa2636064ede4975daafa9",
-};
-let syncDb = null;
-let syncAuthReady = null;
-if (firebaseConfig.apiKey !== "YOUR_API_KEY") {
-  firebase.initializeApp(firebaseConfig);
-  syncDb = firebase.firestore();
-  syncAuthReady = firebase.auth().signInAnonymously().catch((e) => console.error("Sync auth failed", e));
+// ─── PROFILES ON THIS DEVICE ───
+// A session is who is training: a local profile ("local"), or a signed-in account ("account").
+// Each keeps its data under its own suffix, `ns`, e.g. cz_log__acct_abc.
+// A signed-in account's local profile, if there is one, waits in cz_local.
+const DATA_KEYS = ["cz_log", "cz_daily", "cz_sections", "cz_exmode", "cz_settings"];
+const accountNs = (uid) => "acct_" + uid;
+const readState = (ns) => ({
+  log: loadLS("cz_log__" + ns, {}), daily: loadLS("cz_daily__" + ns, {}),
+  sections: loadLS("cz_sections__" + ns, {}), exMode: loadLS("cz_exmode__" + ns, {}),
+});
+const baseKey = (ns) => "cz_base__" + ns; // last cloud copy this device saw: { docs, cursor }
+const loadBase = (ns) => loadLS(baseKey(ns), { docs: {}, cursor: 0 });
+const hasUnsaved = (ns) => !Sync.isEmpty(Sync.diff(loadBase(ns).docs, Sync.toDocs(readState(ns))));
+function removeProfile(ns) { DATA_KEYS.forEach((k) => localStorage.removeItem(k + "__" + ns)); localStorage.removeItem(baseKey(ns)); }
+// Workouts on this device that don't belong to an account.
+function localProfiles() {
+  return Object.keys(localStorage).filter((k) => k.startsWith("cz_log__") && !k.startsWith("cz_log__acct_"))
+    .map((k) => k.slice("cz_log__".length))
+    .map((ns) => ({ ns, days: Object.keys(loadLS("cz_log__" + ns, {})).length }))
+    .filter((p) => p.days > 0);
+}
+function loadSession() {
+  const s = loadLS("cz_session", null);
+  if (s) return s;
+  // People who used the old username login keep training as a local profile until they sign up.
+  const name = loadLS("cz_user", null), plan = loadLS("cz_user_plan", null);
+  return name && plan ? { kind: "local", ns: name, name, plan } : null;
+}
+
+// Keeps one account's history in step with the cloud. See sync.js for how changes are worked out.
+function useCloudSync({ uid, ns, ready, state, onRemote, onSaved }) {
+  const [status, setStatus] = useState(uid ? "connecting" : "local");
+  const stateRef = useRef(state); stateRef.current = state;
+  const baseRef = useRef(null);
+  if (!baseRef.current) baseRef.current = loadBase(ns);
+  const pushing = useRef(false);
+  const live = useRef(false);
+  const onlineRef = useRef(false);
+
+  function keepBase(docs, cursor) { baseRef.current = { docs, cursor }; saveLS(baseKey(ns), baseRef.current); }
+  function push() {
+    if (!live.current || pushing.current) return;
+    const patch = Sync.diff(baseRef.current.docs, Sync.toDocs(stateRef.current));
+    if (Sync.isEmpty(patch)) {
+      if (onlineRef.current) { setStatus("synced"); onSaved(); }
+      return;
+    }
+    pushing.current = true;
+    if (onlineRef.current) setStatus("saving");
+    // Offline, this waits for the connection. Closing the app is fine: the change is still on the device.
+    Cloud.pushDays(uid, patch).then(() => {
+      pushing.current = false;
+      if (!live.current) return;
+      keepBase(Sync.apply(baseRef.current.docs, patch), baseRef.current.cursor);
+      push();
+    }).catch((e) => { console.error(e); pushing.current = false; if (live.current) setStatus("error"); });
+  }
+
+  useEffect(() => {
+    if (!uid) return;
+    if (!ready) { setStatus("connecting"); return; }
+    live.current = true;
+    const stop = Cloud.watchDays(uid, baseRef.current.cursor, {
+      onDocs: (docs, cursor) => {
+        onlineRef.current = true;
+        const local = Sync.toDocs(stateRef.current);
+        const next = Sync.rebase(baseRef.current.docs, local, docs);
+        keepBase(next.base, cursor);
+        if (!Sync.isEmpty(Sync.diff(local, next.local))) { stateRef.current = Sync.fromDocs(next.local); onRemote(stateRef.current); }
+        push();
+      },
+      onOffline: () => { onlineRef.current = false; setStatus("offline"); },
+      onError: (e) => { console.error(e); setStatus("error"); },
+    });
+    const retry = setInterval(push, 30000);
+    return () => { live.current = false; stop(); clearInterval(retry); };
+  }, [uid, ready]);
+
+  useEffect(() => {
+    const t = setTimeout(push, 800);
+    return () => clearTimeout(t);
+  }, [state.log, state.daily, state.sections, state.exMode]);
+
+  return status;
 }
 
 function playBell() {
@@ -742,18 +811,19 @@ function ProgressView(props) {
   );
 }
 
-function WorkoutApp({ username, plan, onSignOut }) {
+function WorkoutApp({ session, plan, user, notice, account }) {
+  const username = session.name;
   const days = plan.days;
   const weekMap = plan.weekMap || [];
   const dailyLayer = plan.dailyLayer || [];
   const coachPrinciples = plan.principles || [];
   const branding = plan.branding || {};
   const ACCENT = branding.accentColor || "#B388FF";
-  const nsKey = (k) => k + "__" + username;
+  const nsKey = (k) => k + "__" + session.ns;
 
   const [activeDay, setActiveDay] = useState((days[0] && days[0].id) || "mon");
   const [expandedEx, setExpandedEx] = useState(null);
-  const [view, setView] = useState("workouts");
+  const [view, setView] = useState(notice ? "account" : "workouts");
 
   const [log, setLog] = useState(() => loadLS(nsKey("cz_log"), {}));
   const [exMode, setExMode] = useState(() => loadLS(nsKey("cz_exmode"), {}));
@@ -770,14 +840,8 @@ function WorkoutApp({ username, plan, onSignOut }) {
   const [graphExercise, setGraphExercise] = useState(null);
   const [celebration, setCelebration] = useState(null);
 
-  const [syncStatus, setSyncStatus] = useState(syncDb ? "connecting" : "unavailable");
-  const applyingRemoteRef = useRef(false);
-  const hasSyncedOnceRef = useRef(false);
-  const unsubRef = useRef(null);
-
   const day = days.find((d) => d.id === activeDay) || days[0];
   const dk = todayKey();
-  const syncCode = username + "-" + dk; // per-user, rotates automatically at midnight
   const totalBurn = weekMap.reduce((s, d) => s + d.burn, 0);
   const maxBurn = weekMap.length ? Math.max.apply(null, weekMap.map((d) => d.burn)) : 1;
 
@@ -790,47 +854,12 @@ function WorkoutApp({ username, plan, onSignOut }) {
     if (settings.notify && notifySupported) navigator.serviceWorker.register("sw.js").catch((e) => console.error(e));
   }, [settings.notify]);
 
-  // Subscribe to today's cloud doc. Re-runs automatically when the date (and so syncCode) rolls over.
-  useEffect(() => {
-    if (!syncDb) return;
-    let cancelled = false;
-    hasSyncedOnceRef.current = false;
-    setSyncStatus("connecting");
-    syncAuthReady.then(() => {
-      if (cancelled) return;
-      const ref = syncDb.collection("gymAppSync").doc(syncCode);
-      unsubRef.current = ref.onSnapshot((snap) => {
-        const data = snap.data();
-        if (data) {
-          applyingRemoteRef.current = true;
-          if (data.cz_log) setLog(data.cz_log);
-          if (data.cz_daily) setDaily(data.cz_daily);
-          if (data.cz_sections) setSectionsDone(data.cz_sections);
-          if (data.cz_exmode) setExMode(data.cz_exmode);
-        } else if (!hasSyncedOnceRef.current) {
-          // First device to open the app today — seed today's doc from this device's full local history.
-          ref.set({ cz_log: log, cz_daily: daily, cz_sections: sectionsDone, cz_exmode: exMode, updatedAt: Date.now() });
-        }
-        hasSyncedOnceRef.current = true;
-        setSyncStatus("synced");
-      }, (err) => { console.error(err); setSyncStatus("error"); });
-    });
-    return () => { cancelled = true; if (unsubRef.current) { unsubRef.current(); unsubRef.current = null; } };
-  }, [syncCode]);
-
-  // Push local changes to today's cloud doc (debounced), skipping writes that just came from the cloud.
-  useEffect(() => {
-    if (!syncDb || !hasSyncedOnceRef.current) return;
-    if (applyingRemoteRef.current) { applyingRemoteRef.current = false; return; }
-    const t = setTimeout(() => {
-      syncAuthReady.then(() => {
-        syncDb.collection("gymAppSync").doc(syncCode).set({
-          cz_log: log, cz_daily: daily, cz_sections: sectionsDone, cz_exmode: exMode, updatedAt: Date.now(),
-        }).catch((e) => { console.error(e); setSyncStatus("error"); });
-      });
-    }, 800);
-    return () => clearTimeout(t);
-  }, [log, daily, sectionsDone, exMode, syncCode]);
+  const syncStatus = useCloudSync({
+    uid: session.uid, ns: session.ns, ready: !!user && user.uid === session.uid,
+    state: { log, daily, sections: sectionsDone, exMode },
+    onRemote: (s) => { setLog(s.log); setDaily(s.daily); setSectionsDone(s.sections); setExMode(s.exMode); },
+    onSaved: account.onSaved,
+  });
 
   const dayLog = log[dk] || {};
   const today = daily[dk] || { bw: "", protein: "", water: "", sleep: "", steps: "", checks: {} };
@@ -912,7 +941,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
 
   // Personal bests across every logged date, rebuilt whenever the log changes.
   // `log` is the same object that round-trips through Firestore, so a PB set on one
-  // device shows up on the other as soon as today's sync doc lands.
+  // device shows up on the other as soon as it syncs.
   const history = useMemo(() => I.buildHistory(log, days), [log, days]);
   const bestByExercise = useMemo(() => I.bestSets(history), [history]);
   const overrides = useMemo(() => I.overridesFrom(days), [days]);
@@ -961,20 +990,13 @@ function WorkoutApp({ username, plan, onSignOut }) {
             {branding.statsLine ? branding.statsLine + " · " : ""}{new Date().toLocaleDateString(undefined,{weekday:"long",month:"short",day:"numeric"})}
           </div>
           <div style={{ display: "flex", alignItems: "center", gap: 6, marginTop: 12, paddingTop: 12, borderTop: "1px solid #1E1E1E" }}>
-            <span style={{ fontSize: 9, letterSpacing: 1.5, color: "#555", display: "flex", alignItems: "center", gap: 4 }}>
-              SYNC
-              {syncStatus === "synced" && <span style={{ color: "#00E87A" }} title="Live — today's data syncs automatically across your devices">●</span>}
-              {syncStatus === "connecting" && <span style={{ color: "#FFB800" }} title="Connecting…">●</span>}
-              {syncStatus === "error" && <span style={{ color: "#FF6B6B" }} title="Sync error — check console">●</span>}
-              {syncStatus === "unavailable" && <span style={{ color: "#444" }} title="Cloud sync not configured">✕</span>}
-            </span>
-            {syncDb && <span style={{ fontSize: 9, color: "#444" }}>· auto, no code needed</span>}
+            <SyncBadge status={account.signedOut ? "signedout" : syncStatus} />
             <span style={{ flex: 1 }} />
-            <span style={{ fontSize: 9, letterSpacing: 1.5, color: "#666" }}>{username}</span>
-            <button onClick={onSignOut}
-              style={{ fontSize: 9, letterSpacing: 1, padding: "5px 10px", borderRadius: 5, border: "1px solid #333",
-                background: "transparent", color: "#666", cursor: "pointer", fontFamily: "'DM Mono',monospace" }}>
-              SWITCH USER
+            <span style={{ fontSize: 9, letterSpacing: 1.5, color: "#888", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{username}</span>
+            <button onClick={() => setView("account")}
+              style={{ fontSize: 10, letterSpacing: 1, padding: "9px 12px", borderRadius: 5, border: "1px solid #333", flexShrink: 0,
+                background: view === "account" ? "#E8E8E0" : "transparent", color: view === "account" ? "#000" : "#AAA", cursor: "pointer", fontFamily: "'DM Mono',monospace" }}>
+              {session.kind === "local" ? "SIGN UP" : "ACCOUNT"}
             </button>
           </div>
         </div>
@@ -992,6 +1014,8 @@ function WorkoutApp({ username, plan, onSignOut }) {
           ))}
         </div>
       </div>
+
+      {view === "account" && <AccountView session={session} user={user} notice={notice} syncStatus={syncStatus} account={account} />}
 
       {view === "workouts" && (
         <React.Fragment>
@@ -1208,7 +1232,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
           <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 26, letterSpacing: 2, color: "#fff", marginBottom: 4 }}>TODAY'S NUMBERS</h2>
 
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 18 }}>
-            <div style={{ fontSize: 10, color: "#666" }}>Auto-saved on this device. Log daily for the trend line.</div>
+            <div style={{ fontSize: 10, color: "#666" }}>Saved as you type. Log daily for the trend line.</div>
             <button onClick={() => {
                 const data = {};
                 ["cz_log","cz_daily","cz_sections","cz_exmode","cz_settings"].forEach(k => {
@@ -1364,94 +1388,317 @@ function WorkoutApp({ username, plan, onSignOut }) {
   );
 }
 
-function migrateLegacyData(username) {
-  const flagKey = "cz_migrated__" + username;
-  if (localStorage.getItem(flagKey)) return;
-  ["cz_log", "cz_daily", "cz_sections", "cz_exmode"].forEach((k) => {
-    const legacy = localStorage.getItem(k);
-    if (legacy && !localStorage.getItem(k + "__" + username)) {
-      localStorage.setItem(k + "__" + username, legacy);
-    }
-  });
-  localStorage.setItem(flagKey, "1");
+// ─── ACCOUNTS ───
+const SYNC_LABELS = {
+  synced: ["#00E87A", "Synced"], saving: ["#FFB800", "Saving…"], connecting: ["#FFB800", "Connecting…"],
+  offline: ["#FFB800", "Offline, saved on this device"], error: ["#FF6B6B", "Not syncing, saved on this device"],
+  signedout: ["#FF6B6B", "Signed out, log in to sync"], local: ["#888", "On this device only"],
+};
+function SyncBadge({ status }) {
+  const [color, label] = SYNC_LABELS[status];
+  return <span role="status" style={{ fontSize: 9, letterSpacing: 0.5, color: "#888", display: "flex", alignItems: "center", gap: 5 }}><span style={{ color }} aria-hidden="true">●</span>{label}</span>;
 }
 
-function UsernameGate({ onLogin }) {
-  const [value, setValue] = useState("");
-  const [status, setStatus] = useState("idle"); // idle | checking | error
-  const [errorMsg, setErrorMsg] = useState("");
+const bigButton = { width: "100%", padding: "14px", borderRadius: 6, border: "1px solid #E8E8E0", cursor: "pointer", background: "#E8E8E0", color: "#000", fontSize: 12, letterSpacing: 1, fontWeight: 500, fontFamily: mono };
+const quietButton = Object.assign({}, bigButton, { background: "#161616", color: "#DDD", border: "1px solid #333" });
+const linkButton = { background: "none", border: "none", color: "#BBB", fontSize: 11, fontFamily: mono, textDecoration: "underline", cursor: "pointer", padding: "10px 4px" };
+const bodyText = { fontSize: 11, color: "#999", lineHeight: 1.7 };
 
-  function submit() {
-    const name = value.trim();
-    if (!name) return;
-    const slug = window.slugifyUsername(name);
-    if (!slug) { setStatus("error"); setErrorMsg("Enter a valid username."); return; }
-    if (!syncDb) { setStatus("error"); setErrorMsg("Cloud sync not configured — can't verify users."); return; }
-    setStatus("checking");
-    syncAuthReady.then(() => syncDb.collection("users").doc(slug).get())
-      .then((snap) => {
-        if (!snap.exists) { setStatus("error"); setErrorMsg("No such user — ask your coach to create one."); return; }
-        const data = snap.data();
-        onLogin(data.username || name, data.plan ? window.normalizePlan(data.plan) : window.DEFAULT_PLAN);
-      })
-      .catch((e) => { console.error(e); setStatus("error"); setErrorMsg("Couldn't reach the server — try again."); });
-  }
-
+function Field({ label, hint, ...input }) {
   return (
-    <div style={{ fontFamily: "'DM Mono', 'Courier New', monospace", background: "#0A0A0A", minHeight: "100vh", color: "#E8E8E0",
-      display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
-      <div style={{ maxWidth: 340, width: "100%" }}>
-        <h1 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 30, letterSpacing: 2, color: "#fff", marginBottom: 6, textAlign: "center" }}>WHO'S TRAINING?</h1>
-        <div style={{ fontSize: 11, color: "#666", marginBottom: 20, textAlign: "center", lineHeight: 1.6 }}>Enter your username to load your plan and progress.</div>
-        <input className="gym" placeholder="username" value={value}
-          onChange={(e) => setValue(e.target.value)}
-          onKeyDown={(e) => { if (e.key === "Enter") submit(); }}
-          style={{ marginBottom: 12, fontSize: 15, padding: "12px 10px" }} autoFocus />
-        <button onClick={submit} disabled={status === "checking"}
-          style={{ width: "100%", padding: "13px", borderRadius: 6, border: "none", cursor: status === "checking" ? "default" : "pointer",
-            background: "#E8E8E0", color: "#000", fontSize: 12, letterSpacing: 1.5, fontWeight: 600, fontFamily: "'DM Mono',monospace" }}>
-          {status === "checking" ? "CHECKING…" : "CONTINUE ▶"}
-        </button>
-        {status === "error" && <div style={{ marginTop: 12, fontSize: 11, color: "#FF6B6B", textAlign: "center" }}>{errorMsg}</div>}
+    <label style={{ display: "block", marginBottom: 14 }}>
+      <span style={{ display: "block", fontSize: 11, color: "#AAA", marginBottom: 6 }}>{label}</span>
+      <input className="gym" {...input} style={{ fontSize: 16, padding: "12px 10px" }} />
+      {hint && <span style={{ display: "block", fontSize: 10, color: "#888", marginTop: 5, lineHeight: 1.6 }}>{hint}</span>}
+    </label>
+  );
+}
+function Message({ error, children }) {
+  return children ? <div role={error ? "alert" : "status"} style={{ fontSize: 11, color: error ? "#FF8A8A" : "#00E87A", lineHeight: 1.7, marginBottom: 14 }}>{children}</div> : null;
+}
+
+// Runs one async action at a time and turns failures into a readable message.
+function useAction() {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
+  function run(fn) {
+    if (busy) return;
+    setBusy(true); setError("");
+    Promise.resolve().then(fn)
+      .catch((e) => { const m = Cloud.errorMessage(e); if (mounted.current) setError(m); })
+      .then(() => { if (mounted.current) setBusy(false); });
+  }
+  return { busy, error, setError, run };
+}
+
+// mode: "signup" | "login" | "reset"
+function AuthForm({ mode, onMode, onSignedIn }) {
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [sent, setSent] = useState(false);
+  const { busy, error, setError, run } = useAction();
+  const go = (m) => { setError(""); setSent(false); onMode(m); };
+  const signup = mode === "signup";
+
+  if (!Cloud.available) return <Message error>Accounts need an internet connection. Reconnect and reopen the app.</Message>;
+
+  function submit(e) {
+    e.preventDefault();
+    if (mode === "reset") { run(() => Cloud.resetPassword(email).then(() => setSent(true))); return; }
+    if (signup && password.length < 8) { setError("Use a password of at least 8 characters."); return; }
+    run(async () => {
+      const user = signup ? await Cloud.signUp(email, password, name.trim()) : await Cloud.signIn(email, password);
+      await onSignedIn(user, { name: name.trim(), code: signup ? code : "" });
+    });
+  }
+  const withProvider = (kind) => run(async () => onSignedIn(await Cloud.signInWith(kind), { code: signup ? code : "" }));
+
+  if (mode === "reset") return (
+    <form onSubmit={submit}>
+      <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+      <Message error>{error}</Message>
+      <Message>{sent && "If that email has an account, a reset link is on its way. Check your spam folder too."}</Message>
+      <button style={bigButton} disabled={busy}>{busy ? "Sending…" : "Send reset link"}</button>
+      <div style={{ textAlign: "center", marginTop: 8 }}><button type="button" style={linkButton} onClick={() => go("login")}>Back to log in</button></div>
+    </form>
+  );
+  return (
+    <div>
+      {Cloud.PROVIDERS.apple && <button type="button" style={Object.assign({}, bigButton, { marginBottom: 10 })} disabled={busy} onClick={() => withProvider("apple")}>Continue with Apple</button>}
+      {Cloud.PROVIDERS.google && <button type="button" style={quietButton} disabled={busy} onClick={() => withProvider("google")}>Continue with Google</button>}
+      {(Cloud.PROVIDERS.apple || Cloud.PROVIDERS.google) && <div style={{ fontSize: 10, color: "#888", textAlign: "center", margin: "16px 0" }}>or use email</div>}
+      <form onSubmit={submit}>
+        {signup && <Field label="Name" autoComplete="name" maxLength={40} required value={name} onChange={(e) => setName(e.target.value)} />}
+        <Field label="Email" type="email" autoComplete="email" required value={email} onChange={(e) => setEmail(e.target.value)} />
+        <Field label="Password" type="password" autoComplete={signup ? "new-password" : "current-password"} required value={password}
+          hint={signup ? "At least 8 characters." : null} onChange={(e) => setPassword(e.target.value)} />
+        {signup && <Field label="Coach code (optional)" autoComplete="off" autoCapitalize="characters" value={code}
+          hint="Loads the plan and history your coach set up for you. You can add it later." onChange={(e) => setCode(e.target.value)} />}
+        <Message error>{error}</Message>
+        <button style={bigButton} disabled={busy}>{busy ? "One moment…" : signup ? "Create account" : "Log in"}</button>
+      </form>
+      <div style={{ textAlign: "center", marginTop: 8 }}>
+        <button type="button" style={linkButton} onClick={() => go(signup ? "login" : "signup")}>{signup ? "I already have an account" : "Create an account"}</button>
+        {!signup && <button type="button" style={linkButton} onClick={() => go("reset")}>Forgot password?</button>}
+      </div>
+    </div>
+  );
+}
+
+const AUTH_TITLES = { signup: "CREATE ACCOUNT", login: "LOG IN", reset: "RESET PASSWORD" };
+const authTitle = { fontFamily: "'Bebas Neue', sans-serif", fontSize: 30, letterSpacing: 2, color: "#fff", fontWeight: 400, marginBottom: 10 };
+
+function WelcomeScreen({ hasLocal, onLocal, onSignedIn }) {
+  const [mode, setMode] = useState(null);
+  return (
+    <div style={{ fontFamily: mono, background: "#0A0A0A", minHeight: "100vh", color: "#E8E8E0", display: "flex", alignItems: "center", justifyContent: "center", padding: 20 }}>
+      <div style={{ maxWidth: 360, width: "100%" }}>
+        <h1 style={authTitle}>{mode ? AUTH_TITLES[mode] : "TRAIN. LOG. PROGRESS."}</h1>
+        {!mode && (
+          <div>
+            <p style={Object.assign({}, bodyText, { marginBottom: 24 })}>Log your sets, see your records and follow your plan. An account keeps your history safe and on all your devices.</p>
+            <button style={bigButton} onClick={() => setMode("signup")}>Create account</button>
+            <button style={Object.assign({}, quietButton, { marginTop: 10 })} onClick={() => setMode("login")}>I have an account</button>
+            <div style={{ textAlign: "center", marginTop: 12 }}><button style={linkButton} onClick={onLocal}>{hasLocal ? "Continue with this device's workouts" : "Start without an account"}</button></div>
+          </div>
+        )}
+        {mode && <AuthForm mode={mode} onMode={setMode} onSignedIn={onSignedIn} />}
+        {mode && <div style={{ textAlign: "center" }}><button style={linkButton} onClick={() => setMode(null)}>Back</button></div>}
+      </div>
+    </div>
+  );
+}
+
+function AccountView({ session, user, notice, syncStatus, account }) {
+  const [mode, setMode] = useState(account.signedOut ? "login" : "signup");
+  const [code, setCode] = useState("");
+  const [done, setDone] = useState("");
+  const [deleting, setDeleting] = useState(false);
+  const [password, setPassword] = useState("");
+  const profiles = localProfiles().filter((p) => p.ns !== session.adopted);
+  const { busy, error, run } = useAction();
+  const wrap = (children) => <div style={{ maxWidth: 460, margin: "0 auto", padding: "22px 20px 0" }}>{children}</div>;
+
+  if (session.kind === "local" || account.signedOut) return wrap(
+    <div>
+      <h2 style={authTitle}>{AUTH_TITLES[mode]}</h2>
+      <p style={Object.assign({}, bodyText, { marginBottom: 20 })}>
+        {account.signedOut ? "You've been signed out. New workouts are saved on this device and will sync when you log in."
+          : mode === "signup" ? "Your workouts are only on this device. Create an account and they'll be backed up and on all your devices."
+          : mode === "login" ? "This loads your account's workouts. The ones on this device stay here, and you can add them to your account afterwards." : "We'll email you a link to choose a new password."}
+      </p>
+      <AuthForm mode={mode} onMode={setMode} onSignedIn={account.onSignedIn} />
+    </div>
+  );
+
+  const signedIn = !!user;
+  const act = (fn, message) => { setDone(""); run(async () => { await fn(); setDone(message); }); };
+  return wrap(
+    <div>
+      <h2 style={authTitle}>ACCOUNT</h2>
+      <Message error>{!error && !done && notice}</Message>
+      <Message error>{error}</Message>
+      <Message>{done}</Message>
+      <div style={cardStyle}>
+        <div style={{ fontSize: 14, color: "#fff", marginBottom: 4 }}>{session.name}</div>
+        <div style={Object.assign({}, bodyText, { marginBottom: 10, overflowWrap: "anywhere" })}>{session.email}</div>
+        <SyncBadge status={syncStatus} />
+        {signedIn && !user.emailVerified && (
+          <div style={{ marginTop: 10 }}>
+            <span style={bodyText}>Your email isn't confirmed yet. </span>
+            <button style={linkButton} disabled={busy} onClick={() => act(Cloud.resendVerification, "Confirmation email sent.")}>Send the email again</button>
+          </div>
+        )}
+      </div>
+
+      {profiles.map((p) => (
+        <div key={p.ns} style={cardStyle}>
+          <div style={headStyle}>WORKOUTS ON THIS DEVICE</div>
+          <p style={Object.assign({}, bodyText, { marginBottom: 12 })}>{p.days} training {p.days === 1 ? "day" : "days"}{p.ns === "local" ? "" : " from “" + p.ns + "”"} not in your account.</p>
+          <button style={quietButton} onClick={() => { account.onMerge(p.ns); }}>Add to my account</button>
+        </div>
+      ))}
+
+      <form style={cardStyle} onSubmit={(e) => { e.preventDefault(); act(async () => { await account.onCode(code); setCode(""); }, "Your coach's plan and your earlier history are loaded."); }}>
+        <div style={headStyle}>COACH CODE</div>
+        <Field label="Code from your coach" autoComplete="off" autoCapitalize="characters" required value={code} hint="Your current plan is replaced by your coach's. Your workouts are kept." onChange={(e) => setCode(e.target.value)} />
+        <button style={quietButton} disabled={busy || !signedIn}>{busy ? "One moment…" : "Use code"}</button>
+      </form>
+
+      {signedIn && Cloud.signInKind(user) === "password" &&
+        <button style={Object.assign({}, quietButton, { marginBottom: 10 })} disabled={busy} onClick={() => act(() => Cloud.resetPassword(user.email), "We've emailed you a link to change your password.")}>Change password</button>}
+      <button style={quietButton} disabled={busy} onClick={() => run(account.onSignOut)}>Sign out</button>
+
+      <div style={{ marginTop: 28 }}>
+        {!deleting && <button style={Object.assign({}, linkButton, { color: "#FF8A8A" })} onClick={() => setDeleting(true)}>Delete account</button>}
+        {deleting && (
+          <form style={Object.assign({}, cardStyle, { borderColor: "#5A2A2A" })} onSubmit={(e) => { e.preventDefault(); run(() => account.onDelete(password)); }}>
+            <div style={headStyle}>DELETE ACCOUNT</div>
+            <p style={Object.assign({}, bodyText, { marginBottom: 14 })}>This permanently deletes your account, plan and all workout history, here and in the cloud. To keep a copy, use Export on the Daily tab first.</p>
+            {signedIn && Cloud.signInKind(user) === "password"
+              ? <Field label="Your password" type="password" autoComplete="current-password" required value={password} onChange={(e) => setPassword(e.target.value)} />
+              : <p style={Object.assign({}, bodyText, { marginBottom: 14 })}>You'll be asked to sign in again to confirm.</p>}
+            <button style={Object.assign({}, bigButton, { background: "#FF6B6B", borderColor: "#FF6B6B", marginBottom: 10 })} disabled={busy || !signedIn}>{busy ? "Deleting…" : "Delete everything"}</button>
+            <button type="button" style={quietButton} disabled={busy} onClick={() => setDeleting(false)}>Keep my account</button>
+          </form>
+        )}
       </div>
     </div>
   );
 }
 
 function App() {
-  const [username, setUsername] = useState(() => loadLS("cz_user", null));
-  const [plan, setPlan] = useState(() => window.normalizePlan(loadLS("cz_user_plan", null)));
+  const [session, setSessionState] = useState(loadSession);
+  const [user, setUser] = useState(undefined); // undefined = not known yet, null = signed out
+  const [notice, setNotice] = useState("");
+  const [version, setVersion] = useState(0); // bump to reload WorkoutApp from storage
+  const sessionRef = useRef(session);
+  const leaving = useRef(false);
 
-  // Refresh the cached plan from the cloud on load, so admin edits reach an already-logged-in user.
+  function setSession(next) {
+    sessionRef.current = next;
+    if (next) saveLS("cz_session", next); else localStorage.removeItem("cz_session");
+    localStorage.removeItem("cz_user"); localStorage.removeItem("cz_user_plan");
+    setSessionState(next);
+  }
+  useEffect(() => Cloud.onUser(setUser), []);
+  useEffect(() => { if (session && session.kind === "local") saveLS("cz_local", session); }, [session]);
+
+  // Follow plan changes made by a coach or on another device.
+  const uid = session && session.uid;
+  const signedIn = !!uid && !!user && user.uid === uid;
   useEffect(() => {
-    if (!username || !syncDb) return;
-    const slug = window.slugifyUsername(username);
-    syncAuthReady.then(() => syncDb.collection("users").doc(slug).get())
-      .then((snap) => {
-        if (snap.exists) {
-          const data = snap.data();
-          if (data.plan) { const fresh = window.normalizePlan(data.plan); saveLS("cz_user_plan", fresh); setPlan(fresh); }
-        }
-      })
-      .catch((e) => console.error(e));
-  }, [username]);
+    if (!signedIn) return;
+    return Cloud.watchAccount(uid, (data) => {
+      const cur = sessionRef.current;
+      if (!data.plan || !cur || cur.uid !== uid) return;
+      const plan = window.normalizePlan(data.plan);
+      if (Sync.stable(plan) !== Sync.stable(cur.plan)) setSession(Object.assign({}, cur, { plan }));
+    });
+  }, [uid, signedIn]);
 
-  function handleLogin(name, userPlan) {
-    migrateLegacyData(name);
-    saveLS("cz_user", name);
-    saveLS("cz_user_plan", userPlan);
-    setUsername(name);
-    setPlan(userPlan);
-  }
-  function handleSignOut() {
-    localStorage.removeItem("cz_user");
-    localStorage.removeItem("cz_user_plan");
-    setUsername(null);
-    setPlan(null);
+  function startLocal() {
+    const local = loadLS("cz_local", null);
+    if (local) { setSession(local); return; }
+    // Very old versions kept one unnamed set of data. Only pick it up if nobody has claimed it.
+    if (!Object.keys(localStorage).some((k) => k.startsWith("cz_migrated__"))) {
+      DATA_KEYS.forEach((k) => { const v = localStorage.getItem(k); if (v) localStorage.setItem(k + "__local", v); });
+      localStorage.setItem("cz_migrated__local", "1");
+    }
+    setSession({ kind: "local", ns: "local", name: "This device", plan: window.DEFAULT_PLAN });
   }
 
-  if (!username || !plan) return <UsernameGate onLogin={handleLogin} />;
-  return <WorkoutApp key={username} username={username} plan={plan} onSignOut={handleSignOut} />;
+  // A new account takes over this device's workouts. An existing one loads its own and leaves them be.
+  async function onSignedIn(u, { name, code }) {
+    const local = loadLS("cz_local", null);
+    const ns = accountNs(u.uid);
+    let data = await Cloud.getAccount(u.uid);
+    let adopted = null;
+    if (!data) {
+      data = { name: name || u.displayName || (u.email || "").split("@")[0], email: u.email || "", plan: local ? local.plan : window.DEFAULT_PLAN };
+      await Cloud.createAccount(u.uid, data);
+      if (local) {
+        DATA_KEYS.forEach((k) => { const v = localStorage.getItem(k + "__" + local.ns); if (v) localStorage.setItem(k + "__" + ns, v); });
+        adopted = local.ns;
+      }
+    }
+    let problem = "";
+    if (code) {
+      try { await Cloud.redeemCode(u.uid, code); data = await Cloud.getAccount(u.uid); }
+      catch (e) { problem = "Your account is ready, but the coach code didn't work. " + Cloud.errorMessage(e); }
+    }
+    const old = sessionRef.current;
+    if (old && old.kind === "account" && old.uid !== u.uid && !hasUnsaved(old.ns)) removeProfile(old.ns);
+    setNotice(problem);
+    setUser(u);
+    setSession({ kind: "account", uid: u.uid, ns, name: data.name, email: data.email, plan: window.normalizePlan(data.plan || window.DEFAULT_PLAN), adopted });
+    setVersion((v) => v + 1);
+  }
+
+  // Once the cloud has the adopted workouts, the local profile they came from is no longer needed.
+  function onSaved() {
+    const cur = sessionRef.current;
+    if (!cur || !cur.adopted) return;
+    const local = loadLS("cz_local", null);
+    if (local && local.ns === cur.adopted) localStorage.removeItem("cz_local");
+    removeProfile(cur.adopted);
+    setSession(Object.assign({}, cur, { adopted: null }));
+  }
+
+  function onMerge(fromNs) {
+    const { ns } = sessionRef.current;
+    // The account wins wherever both have the same exercise on the same day.
+    const merged = Sync.fromDocs(Sync.union(Sync.toDocs(readState(fromNs)), Sync.toDocs(readState(ns))));
+    saveLS("cz_log__" + ns, merged.log); saveLS("cz_daily__" + ns, merged.daily);
+    saveLS("cz_sections__" + ns, merged.sections); saveLS("cz_exmode__" + ns, merged.exMode);
+    setSession(Object.assign({}, sessionRef.current, { adopted: fromNs }));
+    setVersion((v) => v + 1);
+  }
+
+  async function onSignOut() {
+    const { ns } = sessionRef.current;
+    if (hasUnsaved(ns) && !window.confirm("Some workouts haven't synced yet and will be lost if you sign out now. Sign out anyway?")) return;
+    leaving.current = true;
+    try { await Cloud.signOut(); } finally { leaving.current = false; }
+    setNotice(""); setSession(null); removeProfile(ns);
+  }
+  async function onDelete(password) {
+    const { ns } = sessionRef.current;
+    leaving.current = true;
+    try { await Cloud.deleteAccount(password); } finally { leaving.current = false; }
+    setNotice(""); setSession(null); removeProfile(ns);
+  }
+
+  if (!session || !session.plan) return <WelcomeScreen hasLocal={!!loadLS("cz_local", null)} onLocal={startLocal} onSignedIn={onSignedIn} />;
+  return <WorkoutApp key={session.ns + ":" + version} session={session} plan={session.plan} user={signedIn ? user : null} notice={notice}
+    account={{
+      signedOut: session.kind === "account" && Cloud.available && user !== undefined && !signedIn && !leaving.current,
+      onSignedIn, onSaved, onMerge, onSignOut, onDelete, onCode: (code) => Cloud.redeemCode(uid, code),
+    }} />;
 }
 
 ReactDOM.createRoot(document.getElementById("root")).render(<App />);

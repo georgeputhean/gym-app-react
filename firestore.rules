@@ -1,0 +1,73 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // The old app signed everyone in anonymously; that no longer counts.
+    function signedIn() {
+      return request.auth != null && request.auth.token.firebase.sign_in_provider != 'anonymous';
+    }
+    function isMe(uid) { return signedIn() && request.auth.uid == uid; }
+    function isAdmin() {
+      return signedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+    function ownsProfile(slug) {
+      return signedIn()
+        && get(/databases/$(database)/documents/users/$(slug)).data.get('uid', null) == request.auth.uid;
+    }
+
+    // Add admins by hand in the Firebase console. Nobody can add themselves.
+    match /admins/{uid} {
+      allow get: if isMe(uid);
+    }
+
+    match /accounts/{uid} {
+      allow get: if isMe(uid) || isAdmin();
+      allow list: if isAdmin();
+      allow create, delete: if isMe(uid);
+      allow update: if isMe(uid)
+        || (isAdmin() && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['plan']));
+
+      // Workouts and body stats: only the person, not even admins.
+      match /days/{day} {
+        allow read, write: if isMe(uid);
+      }
+    }
+
+    // Profiles made by a coach. A valid code lets one person claim one, once.
+    match /users/{slug} {
+      function isMine() { return signedIn() && resource.data.get('uid', null) == request.auth.uid; }
+      function isClaim() {
+        let next = request.resource.data;
+        let invite = get(/databases/$(database)/documents/invites/$(next.inviteCode)).data;
+        return signedIn()
+          && resource.data.get('uid', null) in [null, request.auth.uid]
+          && next.uid == request.auth.uid
+          && next.diff(resource.data).affectedKeys().hasOnly(['uid', 'inviteCode'])
+          && invite.slug == slug
+          && invite.expiresAt > request.time;
+      }
+      allow read: if isAdmin() || isMine();
+      allow create: if isAdmin();
+      // Admins also connect profiles with a code, so one can't take over somebody else's by accident.
+      allow update: if isClaim()
+        || (isAdmin() && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['uid', 'inviteCode']));
+      allow delete: if isAdmin() || isMine();
+
+      match /days/{day} {
+        allow read, delete: if isAdmin() || ownsProfile(slug);
+        allow create, update: if isAdmin();
+      }
+    }
+
+    match /invites/{code} {
+      allow get: if signedIn();
+      allow list, create, update: if isAdmin();
+      allow delete: if isAdmin() || ownsProfile(resource.data.slug);
+    }
+
+    // Daily copies from the old version. Kept so an admin can move them into profiles.
+    match /gymAppSync/{doc} {
+      allow read, delete: if isAdmin();
+    }
+  }
+}
