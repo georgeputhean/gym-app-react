@@ -7,6 +7,8 @@
 <meta name="apple-mobile-web-app-status-bar-style" content="black" />
 <meta name="theme-color" content="#0A0A0A" />
 <title>Training App</title>
+<link rel="manifest" href="manifest.webmanifest" />
+<link rel="apple-touch-icon" href="icon-192.png" />
 <link rel="preconnect" href="https://fonts.googleapis.com" />
 <link href="https://fonts.googleapis.com/css2?family=DM+Mono:wght@300;400;500&family=Bebas+Neue&display=swap" rel="stylesheet" />
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
@@ -16,6 +18,7 @@
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="plan-template.js?v=2"></script>
+<script src="insights.js?v=1"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -25,8 +28,8 @@
   .tip-box { animation: slideDown 0.2s ease forwards; }
   .sec-card { animation: slideUp 0.25s ease forwards; }
   .burn-bar { animation: growBar 0.5s ease forwards; transform-origin: left; }
-  input.gym { background:#0D0D0D; border:1px solid #2A2A2A; color:#EEE; border-radius:5px; padding:7px 8px; font-family:'DM Mono',monospace; font-size:13px; width:100%; }
-  input.gym:focus { outline:none; border-color:#555; }
+  input.gym, select.gym { background:#0D0D0D; border:1px solid #2A2A2A; color:#EEE; border-radius:5px; padding:7px 8px; font-family:'DM Mono',monospace; font-size:13px; width:100%; }
+  input.gym:focus, select.gym:focus { outline:none; border-color:#555; }
   @keyframes slideDown { from { opacity: 0; } to { opacity: 1; } }
   @keyframes slideUp { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
   @keyframes growBar { from { transform: scaleX(0); } to { transform: scaleX(1); } }
@@ -37,6 +40,8 @@
 <div id="root"></div>
 <script type="text/jsx-manual" id="app-source">
 const { useState, useEffect, useRef, useMemo } = React;
+const I = window.Insights; // training maths, see insights.js
+const { itemSets, isStrengthSection, exKeyFromLabel, exIdOf } = I;
 
 // Plan content (days, dailyLayer, principles, weekMap, branding) now lives in plan-template.js
 // as window.DEFAULT_PLAN, loaded via <script> above so index.html has zero hardcoded content.
@@ -98,17 +103,43 @@ function playBell() {
   } catch(e) {}
 }
 
-function RestTimer({ seconds, color, onClose, onGo }) {
-  const [left, setLeft] = useState(seconds);
+// ─── REST NOTIFICATIONS ───
+// Shown only while the app is in the background. sw.js exists because Android Chrome
+// refuses `new Notification()` and requires a service worker to show one.
+const notifySupported = "Notification" in window && "serviceWorker" in navigator;
+function enableNotifications() {
+  if (!notifySupported) return Promise.resolve(false);
+  return Notification.requestPermission()
+    .then((p) => p === "granted" && navigator.serviceWorker.register("sw.js").then(() => true))
+    .catch((e) => { console.error(e); return false; });
+}
+function notifyRestDone(body) {
+  if (!notifySupported || Notification.permission !== "granted" || !document.hidden) return;
+  navigator.serviceWorker.ready
+    .then((reg) => reg.showNotification("Rest done — go", { body, tag: "rest", renotify: true, vibrate: [200, 100, 200], icon: "icon-192.png" }))
+    .catch((e) => console.error(e));
+}
+
+// Counts down to a wall-clock deadline, so throttled background tabs don't drift.
+function RestTimer({ endsAt, color, notifyBody, onClose, onGo }) {
+  const secondsLeft = () => Math.max(0, Math.ceil((endsAt - Date.now()) / 1000));
+  const [left, setLeft] = useState(secondsLeft);
+  const firedRef = useRef(false);
   useEffect(() => {
-    if (left <= 0) return;
-    const t = setTimeout(() => {
-      const next = left - 1;
-      if (next === 0) playBell();
+    function tick() {
+      const next = secondsLeft();
       setLeft(next);
-    }, 1000);
-    return () => clearTimeout(t);
-  }, [left]);
+      if (next === 0 && !firedRef.current) {
+        firedRef.current = true;
+        clearInterval(t);
+        playBell();
+        if (notifyBody) notifyRestDone(notifyBody);
+      }
+    }
+    const t = setInterval(tick, 250);
+    document.addEventListener("visibilitychange", tick);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", tick); };
+  }, []);
   const done = left <= 0;
   return (
     <div style={{ position: "fixed", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 50,
@@ -125,44 +156,512 @@ function RestTimer({ seconds, color, onClose, onGo }) {
   );
 }
 
-function itemSets(item) {
-  if (typeof item.sets === "number") return item.sets;
-  return item.detail && item.detail.startsWith("2×") ? 2 : 3;
-}
 function itemRest(item) {
   if (typeof item.restSeconds === "number") return item.restSeconds;
   const m = item.detail && item.detail.match(/(\d+)s rest/);
   return m ? parseInt(m[1]) : 60;
 }
-function isStrengthSection(sec) {
-  if (typeof sec.isStrength === "boolean") return sec.isStrength;
-  return sec.name.includes("STRENGTH") || sec.name.includes("CIRCUIT");
+// ─── PROGRESS: plates, graphs, muscles, week insights ───
+const mono = "'DM Mono',monospace";
+const cardStyle = { background: "#111", border: "1px solid #1E1E1E", borderRadius: 8, padding: "16px", marginBottom: 16 };
+const headStyle = { fontSize: 10, letterSpacing: 3, color: "#888", marginBottom: 10 };
+const fmt = (n) => (Math.round(n * 10) / 10).toLocaleString();
+function shortDate(key) { return new Date(key + "T00:00:00Z").toLocaleDateString(undefined, { month: "short", day: "numeric", timeZone: "UTC" }); }
+
+function Pill({ on, onClick, children, color }) {
+  return (
+    <button onClick={onClick} aria-pressed={!!on}
+      style={{ padding: "9px 11px", borderRadius: 6, border: "1px solid " + (on ? color || "#E8E8E0" : "#2A2A2A"), cursor: "pointer",
+        background: on ? color || "#E8E8E0" : "#161616", color: on ? "#000" : "#999", fontSize: 10, letterSpacing: 0.5, fontFamily: mono }}>{children}</button>
+  );
 }
 
-// Personal bests are keyed by the exercise NAME, not by exId. exId is positional
-// (day + section-prefix + index), so reordering a day or swapping an exercise would
-// otherwise re-point a PB at a different lift. Strips the "1. " ordering prefix.
-function exKeyFromLabel(label) {
-  return String(label || "").replace(/^\s*\d+\.\s*/, "").trim().toLowerCase();
+function PlateLine({ weight, item, settings }) {
+  const type = I.barTypeFor(item);
+  const total = parseFloat(weight);
+  if (!type || !(total > 0)) return null;
+  const bar = settings.bars[type];
+  const p = I.platesPerSide(total, bar, settings.plates);
+  if (!p) return null;
+  const text = p.underBar ? "Lighter than the " + bar + " lb bar"
+    : (p.plates.length ? p.plates.join(" + ") + " per side" : "Empty bar") + (p.exact ? "" : " → " + fmt(p.loaded) + " lbs, closest below");
+  return (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0 3px 36px", minHeight: 24 }}>
+      {p.plates.length > 0 && (
+        <div aria-hidden="true" style={{ display: "flex", alignItems: "center", gap: 2 }}>
+          <span style={{ width: 10, height: 3, background: "#555" }} />
+          {p.plates.map((pl, i) => <span key={i} style={{ width: pl >= 10 ? 6 : 4, height: 8 + 14 * Math.sqrt(pl / 45), background: "#AAA", borderRadius: 1.5 }} />)}
+        </div>
+      )}
+      <span style={{ fontSize: 10, color: p.exact ? "#999" : "#FFB800" }}>{text}</span>
+    </div>
+  );
 }
 
-// Best completed set within one exercise entry: heaviest weight, ties broken by reps.
-// Bodyweight work (reps logged, no weight) ranks below any weighted set but still counts.
-function bestSetOf(sets) {
-  let best = null;
-  (sets || []).forEach((s) => {
-    if (!s || !s.done) return;
-    const r = parseInt(s.r, 10);
-    if (!isFinite(r) || r <= 0) return;
-    const wRaw = parseFloat(s.w);
-    const w = isFinite(wRaw) && wRaw > 0 ? wRaw : null;
-    if (!best) { best = { w, r }; return; }
-    if (w !== null && best.w === null) { best = { w, r }; return; }
-    if (w === null && best.w !== null) return;
-    if (w === null) { if (r > best.r) best = { w, r }; return; }
-    if (w > best.w || (w === best.w && r > best.r)) best = { w, r };
+function niceTicks(min, max) {
+  const raw = (max - min || 1) / 3, mag = Math.pow(10, Math.floor(Math.log10(raw)));
+  const step = [1, 2, 2.5, 5, 10].map((m) => m * mag).find((s) => s >= raw);
+  const lo = Math.floor(min / step) * step, out = [];
+  for (let i = 0; lo + i * step < max + step * 0.999; i++) out.push(Math.round((lo + i * step) * 1000) / 1000);
+  return out;
+}
+
+// Single-series time chart. `points` draws the line; optional `raw` draws the unsmoothed dots behind it.
+function LineChart({ points, raw, unit, color, height = 190, table = true }) {
+  const boxRef = useRef(null);
+  const [width, setWidth] = useState(320);
+  const [hover, setHover] = useState(null);
+  useEffect(() => {
+    const measure = () => boxRef.current && setWidth(boxRef.current.clientWidth || 320);
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, []);
+  const all = raw ? points.concat(raw) : points;
+  const vals = all.map((p) => p.v);
+  const ticks = niceTicks(Math.min.apply(null, vals), Math.max.apply(null, vals));
+  const lo = ticks[0], hi = ticks[ticks.length - 1] || lo + 1;
+  const L = 44, R = 12, T = 10, B = 24;
+  const x0 = I.dayNumber(points[0].date), x1 = I.dayNumber(points[points.length - 1].date);
+  const X = (d) => (x1 === x0 ? (L + width - R) / 2 : L + ((I.dayNumber(d) - x0) / (x1 - x0)) * (width - L - R));
+  const Y = (v) => T + (1 - (v - lo) / (hi - lo || 1)) * (height - T - B);
+  const idx = hover === null || hover >= points.length ? points.length - 1 : hover;
+  const cur = points[idx], rawCur = raw && raw[idx];
+  function track(e) {
+    const px = e.clientX - boxRef.current.getBoundingClientRect().left;
+    let best = 0;
+    points.forEach((p, i) => { if (Math.abs(X(p.date) - px) < Math.abs(X(points[best].date) - px)) best = i; });
+    setHover(best);
+  }
+  return (
+    <div>
+      <div aria-live="polite" style={{ display: "flex", alignItems: "baseline", gap: 8, marginBottom: 6, flexWrap: "wrap" }}>
+        <span style={{ fontSize: 20, color: "#EEE" }}>{fmt(cur.v)}<span style={{ fontSize: 11, color: "#888" }}> {unit}</span></span>
+        <span style={{ fontSize: 10, color: "#888" }}>{hover === null ? "Latest · " : ""}{shortDate(cur.date)}{rawCur ? " · logged " + fmt(rawCur.v) : ""}</span>
+      </div>
+      <div ref={boxRef}>
+        <svg width={width} height={height} role="img" aria-label={"Line chart, " + points.length + " points, latest " + cur.v + " " + unit}
+          onPointerMove={track} onPointerDown={track} onPointerLeave={() => setHover(null)} style={{ display: "block", touchAction: "pan-y" }}>
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={L} x2={width - R} y1={Y(t)} y2={Y(t)} stroke="#222" />
+              <text x={L - 7} y={Y(t) + 3} textAnchor="end" fontSize="10" fill="#888" fontFamily={mono}>{t.toLocaleString()}</text>
+            </g>
+          ))}
+          <text x={x1 === x0 ? X(points[0].date) : L} y={height - 6} textAnchor={x1 === x0 ? "middle" : "start"} fontSize="10" fill="#888" fontFamily={mono}>{shortDate(points[0].date)}</text>
+          {x1 !== x0 && <text x={width - R} y={height - 6} textAnchor="end" fontSize="10" fill="#888" fontFamily={mono}>{shortDate(points[points.length - 1].date)}</text>}
+          {raw && raw.map((p) => <circle key={p.date} cx={X(p.date)} cy={Y(p.v)} r="2.5" fill="#666" />)}
+          {hover !== null && <line x1={X(cur.date)} x2={X(cur.date)} y1={T} y2={height - B} stroke="#555" />}
+          <polyline points={points.map((p) => X(p.date) + "," + Y(p.v)).join(" ")} fill="none" stroke={color} strokeWidth="2" strokeLinejoin="round" strokeLinecap="round" />
+          {!raw && points.length <= 20 && points.map((p) => <circle key={p.date} cx={X(p.date)} cy={Y(p.v)} r="2.5" fill={color} />)}
+          <circle cx={X(cur.date)} cy={Y(cur.v)} r="5" fill={color} stroke="#111" strokeWidth="2" />
+        </svg>
+      </div>
+      {table && (
+        <details style={{ marginTop: 8 }}>
+          <summary style={{ fontSize: 10, color: "#888", cursor: "pointer" }}>Show values</summary>
+          <div style={{ maxHeight: 180, overflowY: "auto", marginTop: 6 }}>
+            {points.map((p, i) => (
+              <div key={p.date} style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: "#AAA", padding: "4px 0", borderBottom: "1px solid #1A1A1A" }}>
+                <span>{p.date}</span><span>{fmt(p.v)} {unit}{raw ? " (logged " + fmt(raw[i].v) + ")" : ""}</span>
+              </div>
+            )).reverse()}
+          </div>
+        </details>
+      )}
+    </div>
+  );
+}
+
+const RANGES = [["1M", 30], ["3M", 91], ["6M", 182], ["1Y", 365], ["ALL", null]];
+const BODY_FIELDS = { bw: ["Bodyweight", "kg"], waist: ["Waist", "cm"], sleep: ["Sleep", "h"], protein: ["Protein", "g"], water: ["Water", "L"], steps: ["Steps", ""] };
+
+function GraphsPanel({ history, daily, today, accent, settings, onSettings, exercise, onExercise }) {
+  const [metric, setMetric] = useState("e1rm");
+  const [range, setRange] = useState("3M");
+  const [field, setField] = useState("bw");
+  const names = {};
+  history.forEach((h) => { names[h.key] = h.label; });
+  const keys = Object.keys(names).sort((a, b) => names[a].localeCompare(names[b]));
+  const key = names[exercise] ? exercise : keys[0];
+  const days = RANGES.find((r) => r[0] === range)[1];
+  const inRange = (pts) => (days ? pts.filter((p) => p.date > I.addDays(today, -days)) : pts);
+  const lift = key ? inRange(I.exerciseSeries(history, key, metric)) : [];
+  const best = key && I.bestSets(history)[key];
+  const e1 = key ? I.exerciseSeries(history, key, "e1rm") : [];
+  const bestE1 = e1.reduce((b, p) => (!b || p.v > b.v ? p : b), null);
+  const bodyAll = I.bodySeries(daily, field);
+  const raw = inRange(bodyAll);
+  const smooth = inRange(I.movingAverage(bodyAll, settings.avgWindow));
+
+  const thisWeek = I.weekStart(today);
+  const trained = {};
+  history.forEach((h) => { trained[h.date] = (trained[h.date] || 0) + h.sets.length; });
+  const weeks = Array.from({ length: 16 }, (_, i) => I.addDays(thisWeek, (i - 15) * 7));
+  const total = Object.keys(trained).filter((d) => d >= weeks[0] && d <= today).length;
+  const empty = (t) => <div style={{ fontSize: 11, color: "#888", lineHeight: 1.7 }}>{t}</div>;
+
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 6, marginBottom: 14 }}>
+        {RANGES.map((r) => <Pill key={r[0]} on={range === r[0]} onClick={() => setRange(r[0])}>{r[0]}</Pill>)}
+      </div>
+
+      <div style={cardStyle}>
+        <div style={headStyle}>EXERCISE</div>
+        {!key ? empty("Tick off a set in Train and its graph starts here.") : (
+          <React.Fragment>
+            <select className="gym" aria-label="Exercise" value={key} onChange={(e) => onExercise(e.target.value)} style={{ marginBottom: 10 }}>
+              {keys.map((k) => <option key={k} value={k}>{names[k]}</option>)}
+            </select>
+            <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+              {Object.keys(I.METRICS).map((m) => <Pill key={m} on={metric === m} onClick={() => setMetric(m)}>{I.METRICS[m].label}</Pill>)}
+            </div>
+            {lift.length ? <LineChart key={key + metric + range} points={lift} unit={I.METRICS[metric].unit} color={accent} />
+              : empty("Nothing to plot for this range. Log weight and reps on each set, or pick a longer range.")}
+            {best && (
+              <div style={{ marginTop: 14, paddingTop: 12, borderTop: "1px solid #1E1E1E", fontSize: 11, color: "#AAA", lineHeight: 1.9 }}>
+                <div>Best set: <span style={{ color: "#EEE" }}>{best.w !== null ? best.w + " lbs × " + best.r : best.r + " reps"}</span> · {shortDate(best.date)}</div>
+                {bestE1 && <div>Best est. 1RM: <span style={{ color: "#EEE" }}>{fmt(bestE1.v)} lbs</span> · {shortDate(bestE1.date)}</div>}
+              </div>
+            )}
+          </React.Fragment>
+        )}
+      </div>
+
+      <div style={cardStyle}>
+        <div style={headStyle}>BODY</div>
+        <div style={{ display: "flex", gap: 6, marginBottom: 12, flexWrap: "wrap" }}>
+          {Object.keys(BODY_FIELDS).map((f) => <Pill key={f} on={field === f} onClick={() => setField(f)}>{BODY_FIELDS[f][0]}</Pill>)}
+        </div>
+        {smooth.length ? <LineChart key={field + range + settings.avgWindow} points={smooth} raw={settings.avgWindow > 1 ? raw : null} unit={BODY_FIELDS[field][1]} color={accent} />
+          : empty("No entries in this range. Fill in the Daily tab to see a trend.")}
+        <div style={{ display: "flex", gap: 6, alignItems: "center", marginTop: 12, flexWrap: "wrap" }}>
+          <span style={{ fontSize: 10, color: "#888" }}>Average over</span>
+          {[1, 3, 7, 14].map((n) => <Pill key={n} on={settings.avgWindow === n} onClick={() => onSettings({ avgWindow: n })}>{n === 1 ? "Off" : n + "d"}</Pill>)}
+        </div>
+        {settings.avgWindow > 1 && smooth.length > 0 && <div style={{ fontSize: 10, color: "#888", marginTop: 10 }}>Line: {settings.avgWindow}-day average. Grey dots: what you logged.</div>}
+      </div>
+
+      <div style={cardStyle}>
+        <div style={headStyle}>TRAINING DAYS</div>
+        <div style={{ display: "flex", gap: 3, marginBottom: 12 }}>
+          {weeks.map((w) => (
+            <div key={w} style={{ flex: 1, display: "flex", flexDirection: "column", gap: 3 }}>
+              {Array.from({ length: 7 }, (_, i) => I.addDays(w, i)).map((d) => (
+                <div key={d} title={d + (trained[d] ? ": " + trained[d] + " sets" : ": no workout")}
+                  style={{ aspectRatio: "1", borderRadius: 3, background: d > today ? "transparent" : trained[d] ? accent : "#1C1C1C",
+                    outline: d === today ? "1px solid #888" : "none" }} />
+              ))}
+            </div>
+          ))}
+        </div>
+        <div style={{ fontSize: 11, color: "#AAA" }}>{total} workout{total === 1 ? "" : "s"} in 16 weeks · {I.weekStreak(history, today)}-week streak</div>
+      </div>
+    </div>
+  );
+}
+
+// Shapes for one half of the body, mirrored around x = 0.
+const BODY_SHAPES = {
+  front: [
+    ["chest", <path d="M1.5 58 C12 51 26 54 31 64 C30 79 15 86 1.5 80 Z" />],
+    ["frontDelts", <ellipse cx="33" cy="59" rx="7" ry="8.5" />],
+    ["sideDelts", <ellipse cx="42.5" cy="65" rx="4" ry="10" transform="rotate(-10 42.5 65)" />],
+    ["biceps", <ellipse cx="43" cy="92" rx="6" ry="14" transform="rotate(-7 43 92)" />],
+    ["forearms", <ellipse cx="49" cy="128" rx="5.5" ry="17" transform="rotate(-7 49 128)" />],
+    ["abs", <g><rect x="1.5" y="88" width="11" height="12" rx="3" /><rect x="1.5" y="102" width="11" height="12" rx="3" /><rect x="1.5" y="116" width="10" height="22" rx="4" /></g>],
+    ["quads", <ellipse cx="15" cy="191" rx="10" ry="32" transform="rotate(-2 15 191)" />],
+  ],
+  back: [
+    ["upperBack", <path d="M1.5 38 L9 46 L25 54 L18 78 L1.5 92 Z" />],
+    ["rearDelts", <ellipse cx="33" cy="59" rx="7" ry="7.5" />],
+    ["sideDelts", <ellipse cx="42.5" cy="65" rx="4" ry="10" transform="rotate(-10 42.5 65)" />],
+    ["lats", <path d="M21 77 L32 70 C33 92 26 110 14 121 L4 95 Z" />],
+    ["triceps", <ellipse cx="43" cy="92" rx="6" ry="14" transform="rotate(-7 43 92)" />],
+    ["forearms", <ellipse cx="49" cy="128" rx="5.5" ry="17" transform="rotate(-7 49 128)" />],
+    ["lowerBack", <path d="M1.5 98 L11 122 L10 138 L1.5 140 Z" />],
+    ["glutes", <ellipse cx="12.5" cy="154" rx="11" ry="12" />],
+    ["hamstrings", <ellipse cx="15" cy="200" rx="9.5" ry="27" transform="rotate(-2 15 200)" />],
+    ["calves", <ellipse cx="17" cy="256" rx="7.5" ry="21" />],
+  ],
+};
+// Five steps of the accent, dark to full. Same scale whichever view is open.
+function shade(accent, sets, max) {
+  if (!sets) return "#2A2A2A";
+  const step = Math.min(4, Math.floor((sets / max) * 5)), a = [0.3, 0.45, 0.6, 0.8, 1][step];
+  return "color-mix(in srgb, " + accent + " " + a * 100 + "%, #1A1A1A)";
+}
+
+function BodyMap({ byMuscle, accent, max }) {
+  const half = (side) => (
+    <g>
+      <path d="M0 32 L7 34 L9 45 C22 49 38 49 41 60 L31 84 C30 104 24 118 25 140 L25 150 L0 150 Z" />
+      <path d="M39 62 L45 102 L51 146" fill="none" stroke="#1C1C1C" strokeWidth="16" strokeLinecap="round" strokeLinejoin="round" />
+      <path d="M14 152 L16 220 L17 284" fill="none" stroke="#1C1C1C" strokeWidth="21" strokeLinecap="round" strokeLinejoin="round" />
+      {BODY_SHAPES[side].map(([m, shape]) => {
+        const sets = byMuscle[m] ? byMuscle[m].sets : 0;
+        return <g key={m} fill={shade(accent, sets, max)}><title>{I.MUSCLES[m] + ": " + fmt(sets) + " sets"}</title>{shape}</g>;
+      })}
+    </g>
+  );
+  return (
+    <div>
+      <div style={{ display: "flex", justifyContent: "center", gap: 24 }}>
+        {["front", "back"].map((side) => (
+          <div key={side} style={{ textAlign: "center", flex: "0 1 150px" }}>
+            <svg viewBox="-62 0 124 300" role="img" aria-label={"Muscle map, " + side + ". Exact sets are listed below."} style={{ width: "100%" }}>
+              <g fill="#1C1C1C"><ellipse cx="0" cy="18" rx="12" ry="15" />{half(side)}<g transform="scale(-1 1)">{half(side)}</g></g>
+            </svg>
+            <div style={{ fontSize: 9, letterSpacing: 2, color: "#888" }}>{side.toUpperCase()}</div>
+          </div>
+        ))}
+      </div>
+      <div style={{ display: "flex", justifyContent: "center", alignItems: "center", gap: 3, marginTop: 14, fontSize: 10, color: "#888" }}>
+        <span style={{ marginRight: 5 }}>0 sets</span>
+        {[0, 0.1, 0.3, 0.5, 0.7, 0.9].map((f) => <span key={f} style={{ width: 20, height: 8, borderRadius: 2, background: shade(accent, f, 1) }} />)}
+        <span style={{ marginLeft: 5 }}>{max}+</span>
+      </div>
+    </div>
+  );
+}
+
+// Sets per muscle. With `settings`, each row is compared with its weekly target range.
+// `planned` lists muscles to show even at zero sets, so a missed one stands out.
+function MuscleRows({ byMuscle, settings, accent, planned }) {
+  const [open, setOpen] = useState(null);
+  const rows = I.MUSCLE_KEYS.filter((m) => byMuscle[m] || (planned && planned[m]));
+  const scale = Math.max.apply(null, rows.map((m) => Math.max(byMuscle[m] ? byMuscle[m].sets : 0, settings ? I.targetFor(settings, m)[1] : 1)).concat([1]));
+  if (!rows.length) return <div style={{ fontSize: 11, color: "#888" }}>No sets yet.</div>;
+  return rows.map((m) => {
+    const e = byMuscle[m] || { sets: 0, from: [] };
+    const t = settings && I.targetFor(settings, m);
+    const state = !t ? "" : e.sets < t[0] ? "↓ low" : e.sets > t[1] ? "↑ high" : "✓ in range";
+    return (
+      <div key={m}>
+        <button onClick={() => setOpen(open === m ? null : m)} aria-expanded={open === m}
+          style={{ display: "grid", gridTemplateColumns: "86px 1fr 34px" + (t ? " 74px" : ""), alignItems: "center", gap: 8, width: "100%", minHeight: 34,
+            background: "transparent", border: "none", cursor: "pointer", textAlign: "left", fontFamily: mono, fontSize: 11, color: "#CCC", padding: 0 }}>
+          <span>{I.MUSCLES[m]}</span>
+          <span style={{ position: "relative", height: 8, background: "#1A1A1A", borderRadius: 4 }}>
+            {t && <span style={{ position: "absolute", top: -3, bottom: -3, left: (t[0] / scale) * 100 + "%", width: ((t[1] - t[0]) / scale) * 100 + "%", background: "#2A2A2A", borderRadius: 3 }} />}
+            <span style={{ position: "absolute", top: 0, bottom: 0, left: 0, width: (e.sets / scale) * 100 + "%", background: accent, borderRadius: "0 4px 4px 0" }} />
+          </span>
+          <span style={{ textAlign: "right", color: "#EEE" }}>{fmt(e.sets)}</span>
+          {t && <span style={{ fontSize: 10, color: state[0] === "✓" ? "#00E87A" : "#FFB800" }}>{state}</span>}
+        </button>
+        {open === m && (
+          <div style={{ padding: "2px 0 10px 12px", fontSize: 10, lineHeight: 1.8, color: "#999" }}>
+            {t && <div>Target: {t[0]}–{t[1]} sets a week</div>}
+            {e.from.length ? e.from.map((f) => <div key={f.label}>{f.label}: {fmt(f.sets)}{f.helper ? " (assisting)" : ""}</div>) : <div>No sets.</div>}
+          </div>
+        )}
+      </div>
+    );
   });
-  return best;
+}
+function Unmapped({ labels }) {
+  if (!labels.length) return null;
+  return <div style={{ fontSize: 10, color: "#FFB800", marginTop: 12, lineHeight: 1.7 }}>Not counted, because the app doesn't know which muscles they train: {labels.join(", ")}. Set their muscles on the admin page.</div>;
+}
+
+function MusclesPanel({ history, days, today, overrides, settings, accent }) {
+  const [scope, setScope] = useState("done");
+  const from = I.addDays(today, -6);
+  const rows = scope === "done"
+    ? history.filter((h) => h.date >= from && h.date <= today).map((h) => ({ label: h.label, key: h.key, sets: h.sets.length }))
+    : I.plannedRows(scope === "plan" ? days : days.filter((d) => d.id === scope));
+  const { byMuscle, unmapped } = I.setsPerMuscle(rows, overrides, settings.synergist);
+  const weekly = scope === "done" || scope === "plan";
+  const max = weekly ? settings.targetDefault[1] : 8;
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+        <Pill on={scope === "done"} onClick={() => setScope("done")}>Last 7 days</Pill>
+        <Pill on={scope === "plan"} onClick={() => setScope("plan")}>Whole plan</Pill>
+        {days.map((d) => <Pill key={d.id} on={scope === d.id} onClick={() => setScope(d.id)}>{d.label}</Pill>)}
+      </div>
+      <div style={cardStyle}><BodyMap byMuscle={byMuscle} accent={accent} max={max} /></div>
+      <div style={cardStyle}>
+        <div style={headStyle}>{scope === "done" ? "SETS DONE" : "SETS PLANNED"}</div>
+        <MuscleRows byMuscle={byMuscle} settings={weekly ? settings : null} accent={accent} planned={weekly ? I.setsPerMuscle(I.plannedRows(days), overrides, settings.synergist).byMuscle : null} />
+        <Unmapped labels={unmapped} />
+        <div style={{ fontSize: 10, color: "#888", marginTop: 12, lineHeight: 1.7 }}>
+          Assisting muscles count as {settings.synergist} of a set. Warm-ups and core finishers aren't logged set by set, so they aren't counted.
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function WeekPanel({ history, days, today, overrides, settings, accent }) {
+  const thisWeek = I.weekStart(today);
+  const [start, setStart] = useState(thisWeek);
+  const w = I.weekInsights(history, start, overrides, settings.synergist);
+  const prev = I.weekInsights(history, I.addDays(start, -7), overrides, settings.synergist);
+  const withReps = w.strength + w.hypertrophy;
+  const pct = withReps ? Math.round((w.strength / withReps) * 100) : 0;
+  const delta = (a, b) => (!b ? "nothing the week before" : a === b ? "same as week before" : (a >= b ? "▲ " : "▼ ") + fmt(Math.abs(a - b)) + " vs week before");
+  const arrow = { width: 44, height: 44, borderRadius: 8, border: "1px solid #2A2A2A", background: "#161616", color: "#CCC", fontSize: 14, cursor: "pointer" };
+  return (
+    <div>
+      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: 14 }}>
+        <button aria-label="Previous week" style={arrow} onClick={() => setStart(I.addDays(start, -7))}>◀</button>
+        <div style={{ textAlign: "center", fontSize: 12, color: "#DDD" }}>{start === thisWeek ? "This week" : shortDate(start) + " – " + shortDate(I.addDays(start, 6))}</div>
+        <button aria-label="Next week" disabled={start >= thisWeek} style={Object.assign({}, arrow, start >= thisWeek ? { opacity: 0.3, cursor: "default" } : {})} onClick={() => setStart(I.addDays(start, 7))}>▶</button>
+      </div>
+      {!w.sets ? <div style={Object.assign({}, cardStyle, { fontSize: 11, color: "#888", lineHeight: 1.7 })}>No sets logged this week.</div> : (
+        <React.Fragment>
+          {w.prs.length > 0 && (
+            <div style={Object.assign({}, cardStyle, { borderColor: "#FFB80055" })}>
+              <div style={headStyle}>🏆 PERSONAL RECORDS</div>
+              {w.prs.map((p) => (
+                <div key={p.label} style={{ fontSize: 11, color: "#CCC", lineHeight: 1.6, marginBottom: 6 }}>{p.label}
+                  <div style={{ color: "#999" }}>{I.METRICS[p.metric].label} {fmt(p.now)} {I.METRICS[p.metric].unit}, was {fmt(p.prev)}</div></div>
+              ))}
+            </div>
+          )}
+          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 16 }}>
+            {[["WORKOUTS", w.workouts, delta(w.workouts, prev.workouts)], ["SETS", w.sets, delta(w.sets, prev.sets)], ["VOLUME, LBS", w.volume, delta(w.volume, prev.volume)]].map((s) => (
+              <div key={s[0]} style={{ background: "#111", border: "1px solid #1E1E1E", borderRadius: 8, padding: "12px 10px" }}>
+                <div style={{ fontSize: 9, letterSpacing: 1, color: "#888" }}>{s[0]}</div>
+                <div style={{ fontSize: 19, color: "#EEE", margin: "5px 0" }}>{fmt(s[1])}</div>
+                <div style={{ fontSize: 9, color: "#888", lineHeight: 1.5 }}>{s[2]}</div>
+              </div>
+            ))}
+          </div>
+          <div style={cardStyle}>
+            <div style={headStyle}>STRENGTH VS HYPERTROPHY</div>
+            {withReps ? (
+              <div style={{ fontSize: 11, color: "#CCC", lineHeight: 1.9 }}>
+                <div>Strength, under 8 reps: {w.strength} sets · {pct}% <span style={{ color: "#888" }}>(target {settings.strengthPct}%)</span></div>
+                <div>Hypertrophy, 8+ reps: {w.hypertrophy} sets · {100 - pct}% <span style={{ color: "#888" }}>(target {100 - settings.strengthPct}%)</span></div>
+              </div>
+            ) : <div style={{ fontSize: 11, color: "#888" }}>Log reps on your sets to see the split.</div>}
+            {w.noReps > 0 && withReps > 0 && <div style={{ fontSize: 10, color: "#888", marginTop: 6 }}>{w.noReps} set{w.noReps === 1 ? "" : "s"} without reps left out.</div>}
+            <div style={{ display: "flex", gap: 18, marginTop: 12, paddingTop: 12, borderTop: "1px solid #1E1E1E", flexWrap: "wrap" }}>
+              {Object.keys(w.types).map((t) => <span key={t} style={{ fontSize: 11, color: "#999" }}>{t} <span style={{ color: "#EEE" }}>{w.types[t]}</span></span>)}
+            </div>
+          </div>
+          <div style={cardStyle}>
+            <div style={headStyle}>SETS PER MUSCLE</div>
+            <MuscleRows byMuscle={w.byMuscle} settings={settings} accent={accent} planned={I.setsPerMuscle(I.plannedRows(days), overrides, settings.synergist).byMuscle} />
+            <Unmapped labels={w.unmapped} />
+            <div style={{ fontSize: 10, color: "#888", marginTop: 10 }}>The grey band is your target range. Tap a muscle to see which lifts counted.</div>
+          </div>
+        </React.Fragment>
+      )}
+    </div>
+  );
+}
+
+// Keeps what's being typed locally and only commits valid numbers, so clearing a field doesn't save 0.
+function NumField({ label, value, min = 0, max = 1000, onCommit }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  return <input className="gym" inputMode="decimal" aria-label={label} value={text} onChange={(e) => setText(e.target.value)}
+    onBlur={() => { const n = parseFloat(text); if (isFinite(n) && n >= min && n <= max) onCommit(n); else setText(String(value)); }} />;
+}
+
+function ProgressSettings({ settings, onSettings }) {
+  const [note, setNote] = useState("");
+  // Permission can be revoked in the browser after the setting was saved.
+  const notifyOn = settings.notify && notifySupported && Notification.permission === "granted";
+  function toggleNotify() {
+    if (notifyOn) { onSettings({ notify: false }); return; }
+    if (!notifySupported) { setNote("This browser can't show notifications. On iPhone, add the app to your Home Screen, open it from there and try again."); return; }
+    enableNotifications().then((ok) => {
+      onSettings({ notify: ok });
+      setNote(ok ? "" : "Notifications are blocked. Allow them for this site in your browser settings, then try again.");
+    });
+  }
+  function setTarget(m, i, n) {
+    const t = I.targetFor(settings, m).slice();
+    t[i] = n;
+    if (t[0] > t[1]) t[1 - i] = n;
+    onSettings({ targets: Object.assign({}, settings.targets, { [m]: t }) });
+  }
+  const presets = [["Low", [4, 10]], ["Moderate", [6, 16]], ["High", [14, 22]]];
+  const custom = Object.keys(settings.targets).length > 0;
+  return (
+    <div>
+      <div style={cardStyle}>
+        <div style={headStyle}>REST TIMER</div>
+        <Pill on={notifyOn} color="#00E87A" onClick={toggleNotify}>{notifyOn ? "✓ Notifications on" : "Turn on notifications"}</Pill>
+        {note && <div role="alert" style={{ fontSize: 10, color: "#FFB800", marginTop: 10, lineHeight: 1.7 }}>{note}</div>}
+        <div style={{ fontSize: 10, color: "#888", marginTop: 10, lineHeight: 1.7 }}>
+          Tells you rest is over while you're in another app or tab. Phones can pause web apps when the screen locks. If that happens, the alert comes late, so keep the screen on when timing matters.
+        </div>
+      </div>
+      <div style={cardStyle}>
+        <div style={headStyle}>PLATES</div>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 8, marginBottom: 14 }}>
+          {Object.keys(I.BARS).map((b) => (
+            <div key={b}><div style={{ fontSize: 10, color: "#888", marginBottom: 5 }}>{I.BARS[b]}, lbs</div>
+              <NumField label={I.BARS[b] + " weight in lbs"} value={settings.bars[b]} max={200} onCommit={(n) => onSettings({ bars: Object.assign({}, settings.bars, { [b]: n }) })} /></div>
+          ))}
+        </div>
+        <div style={{ fontSize: 10, color: "#888", marginBottom: 8 }}>Plates your gym has, lbs</div>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {I.PLATES.map((p) => {
+            const on = settings.plates.includes(p);
+            return <Pill key={p} on={on} onClick={() => onSettings({ plates: I.PLATES.filter((x) => (x === p ? !on : settings.plates.includes(x))) })}>{p}</Pill>;
+          })}
+        </div>
+        <div style={{ fontSize: 10, color: "#888", marginTop: 12, lineHeight: 1.7 }}>Trap and EZ bars vary between gyms, so check yours. Log barbell lifts as the total weight, bar included.</div>
+      </div>
+      <div style={cardStyle}>
+        <div style={headStyle}>WEEKLY SETS PER MUSCLE</div>
+        <div style={{ display: "flex", gap: 6, marginBottom: 14, flexWrap: "wrap" }}>
+          {presets.map(([name, t]) => <Pill key={name} on={!custom && settings.targetDefault[0] === t[0] && settings.targetDefault[1] === t[1]}
+            onClick={() => onSettings({ targetDefault: t, targets: {} })}>{name} {t[0]}–{t[1]}</Pill>)}
+        </div>
+        {I.MUSCLE_KEYS.map((m) => {
+          const t = I.targetFor(settings, m);
+          return (
+            <div key={m} style={{ display: "grid", gridTemplateColumns: "1fr 64px 12px 64px", gap: 8, alignItems: "center", marginBottom: 6, fontSize: 11, color: "#CCC" }}>
+              <span>{I.MUSCLES[m]}</span>
+              <NumField label={I.MUSCLES[m] + " minimum sets"} value={t[0]} max={60} onCommit={(n) => setTarget(m, 0, n)} /><span style={{ color: "#888" }}>–</span>
+              <NumField label={I.MUSCLES[m] + " maximum sets"} value={t[1]} max={60} onCommit={(n) => setTarget(m, 1, n)} />
+            </div>
+          );
+        })}
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 64px", gap: 8, alignItems: "center", marginTop: 14, fontSize: 11, color: "#CCC" }}>
+          <span>Assisting muscles count as (0–1)</span><NumField label="Assisting muscle multiplier" value={settings.synergist} max={1} onCommit={(n) => onSettings({ synergist: n })} />
+          <span>Strength sets target, %</span><NumField label="Strength sets target percent" value={settings.strengthPct} max={100} onCommit={(n) => onSettings({ strengthPct: n })} />
+        </div>
+      </div>
+      <div style={{ fontSize: 10, color: "#888", lineHeight: 1.7 }}>These settings are saved on this device only.</div>
+    </div>
+  );
+}
+
+// Compact graph inside an exercise's details on the Train tab.
+function ExerciseTrend({ history, exKey, color, onOpen }) {
+  const metric = ["e1rm", "weight", "reps"].find((m) => I.exerciseSeries(history, exKey, m).length > 0);
+  const pts = metric ? I.exerciseSeries(history, exKey, metric) : [];
+  return (
+    <div style={{ marginTop: 12 }}>
+      {pts.length > 1 && <div style={{ fontSize: 9, letterSpacing: 2, color: "#888", marginBottom: 4 }}>{I.METRICS[metric].label.toUpperCase()}</div>}
+      {pts.length > 1 && <LineChart points={pts} unit={I.METRICS[metric].unit} color={color} height={120} table={false} />}
+      <button onClick={onOpen} style={{ marginTop: 8, padding: "9px 12px", borderRadius: 6, border: "1px solid #2A2A2A", background: "#161616", color: "#CCC", fontSize: 10, fontFamily: mono, cursor: "pointer" }}>Open graphs</button>
+    </div>
+  );
+}
+
+function ProgressView(props) {
+  const { tab, onTab } = props;
+  return (
+    <div style={{ maxWidth: 700, margin: "0 auto", padding: "20px 20px 0" }}>
+      <div style={{ display: "flex", gap: 6, marginBottom: 18, flexWrap: "wrap" }}>
+        {[["week", "Week"], ["graphs", "Graphs"], ["muscles", "Muscles"], ["settings", "Settings"]].map(([k, l]) => <Pill key={k} on={tab === k} color={props.accent} onClick={() => onTab(k)}>{l}</Pill>)}
+      </div>
+      {tab === "week" && <WeekPanel {...props} />}
+      {tab === "graphs" && <GraphsPanel {...props} />}
+      {tab === "muscles" && <MusclesPanel {...props} />}
+      {tab === "settings" && <ProgressSettings {...props} />}
+    </div>
+  );
 }
 
 function WorkoutApp({ username, plan, onSignOut }) {
@@ -180,12 +679,17 @@ function WorkoutApp({ username, plan, onSignOut }) {
 
   const [log, setLog] = useState(() => loadLS(nsKey("cz_log"), {}));
   const [exMode, setExMode] = useState(() => loadLS(nsKey("cz_exmode"), {}));
-  const [timer, setTimer] = useState(null);
+  const [timer, setTimer] = useState(null); // { endsAt, next }
   const [nextTarget, setNextTarget] = useState(null);
   const [expandedSets, setExpandedSets] = useState({});
   const [sectionsDone, setSectionsDone] = useState(() => loadLS(nsKey("cz_sections"), {}));
   const [expandedSecs, setExpandedSecs] = useState({});
   const [daily, setDaily] = useState(() => loadLS(nsKey("cz_daily"), {}));
+  const [savedSettings, setSavedSettings] = useState(() => loadLS(nsKey("cz_settings"), {}));
+  const settings = useMemo(() => I.withDefaults(savedSettings), [savedSettings]);
+  const updateSettings = (patch) => setSavedSettings((p) => Object.assign({}, p, patch));
+  const [progressTab, setProgressTab] = useState("week");
+  const [graphExercise, setGraphExercise] = useState(null);
 
   const [syncStatus, setSyncStatus] = useState(syncDb ? "connecting" : "unavailable");
   const applyingRemoteRef = useRef(false);
@@ -202,6 +706,10 @@ function WorkoutApp({ username, plan, onSignOut }) {
   useEffect(() => { saveLS(nsKey("cz_exmode"), exMode); }, [exMode]);
   useEffect(() => { saveLS(nsKey("cz_daily"), daily); }, [daily]);
   useEffect(() => { saveLS(nsKey("cz_sections"), sectionsDone); }, [sectionsDone]);
+  useEffect(() => { saveLS(nsKey("cz_settings"), savedSettings); }, [savedSettings]);
+  useEffect(() => {
+    if (settings.notify && notifySupported) navigator.serviceWorker.register("sw.js").catch((e) => console.error(e));
+  }, [settings.notify]);
 
   // Subscribe to today's cloud doc. Re-runs automatically when the date (and so syncCode) rolls over.
   useEffect(() => {
@@ -248,12 +756,15 @@ function WorkoutApp({ username, plan, onSignOut }) {
   const dayLog = log[dk] || {};
   const today = daily[dk] || { bw: "", protein: "", water: "", sleep: "", steps: "", checks: {} };
 
+  // Entries carry the exercise name (`n`) so history survives plan edits; exId is only a position.
+  const nameOf = (exId) => { const x = strengthOrder.find((s) => s.exId === exId); return x ? { n: x.label } : {}; };
+  function startRest(seconds, next) { setTimer({ endsAt: Date.now() + seconds * 1000, next: next || null }); }
   function updateSet(exId, setIdx, field, val, totalSets) {
     setLog((prev) => {
       const d = Object.assign({}, prev[dk] || {});
       const ex = d[exId] ? { sets: prev[dk][exId].sets.slice() } : { sets: Array.from({ length: totalSets }, () => ({ w: "", r: "", done: false })) };
       ex.sets[setIdx] = Object.assign({}, ex.sets[setIdx], { [field]: val });
-      d[exId] = ex;
+      d[exId] = Object.assign(ex, nameOf(exId));
       return Object.assign({}, prev, { [dk]: d });
     });
   }
@@ -263,7 +774,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
     setLog((prev) => {
       const d = Object.assign({}, prev[dk] || {});
       const sets = Array.from({ length: nSets }, (_, i) => Object.assign({}, (d[exId] && d[exId].sets[i]) || { w: "", r: "" }, { done: !isDone }));
-      d[exId] = { sets };
+      d[exId] = Object.assign({ sets }, nameOf(exId));
       return Object.assign({}, prev, { [dk]: d });
     });
   }
@@ -279,8 +790,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
   day.sections.forEach((sec) => {
     if (isStrengthSection(sec)) {
       sec.items.forEach((item, ii) => {
-        const exId = day.id + "-" + sec.name.slice(0,4) + "-" + ii;
-        strengthOrder.push({ exId, nSets: itemSets(item) });
+        strengthOrder.push({ exId: exIdOf(day, sec, ii), nSets: itemSets(item), label: I.cleanLabel(item.label) });
       });
     }
   });
@@ -324,36 +834,16 @@ function WorkoutApp({ username, plan, onSignOut }) {
   // Personal bests across every logged date, rebuilt whenever the log changes.
   // `log` is the same object that round-trips through Firestore, so a PB set on one
   // device shows up on the other as soon as today's sync doc lands.
-  const bestByExercise = useMemo(() => {
-    const idToKey = {};
-    days.forEach((d) => (d.sections || []).forEach((sec) => {
-      if (!isStrengthSection(sec)) return;
-      (sec.items || []).forEach((it, ii) => {
-        idToKey[d.id + "-" + sec.name.slice(0, 4) + "-" + ii] = exKeyFromLabel(it.label);
-      });
-    }));
-    const out = {};
-    Object.keys(log).forEach((date) => {
-      const entries = log[date] || {};
-      Object.keys(entries).forEach((exId) => {
-        const k = idToKey[exId];
-        if (!k) return; // logged under a plan layout that no longer exists
-        const b = bestSetOf(entries[exId].sets);
-        if (!b) return;
-        const cur = out[k];
-        const better = !cur
-          || (b.w !== null && cur.w === null)
-          || (b.w !== null && cur.w !== null && (b.w > cur.w || (b.w === cur.w && b.r > cur.r)))
-          || (b.w === null && cur.w === null && b.r > cur.r);
-        if (better) out[k] = { w: b.w, r: b.r, date };
-      });
-    });
-    return out;
-  }, [log, days]);
+  const history = useMemo(() => I.buildHistory(log, days), [log, days]);
+  const bestByExercise = useMemo(() => I.bestSets(history), [history]);
+  const overrides = useMemo(() => I.overridesFrom(days), [days]);
+  const restBody = timer && (timer.next
+    ? "Next: " + (strengthOrder.find((x) => x.exId === timer.next.exId) || { label: "your next lift" }).label + ", set " + (timer.next.setIdx + 1)
+    : "Time for your next set.");
 
   return (
     <div style={{ fontFamily: "'DM Mono', 'Courier New', monospace", background: "#0A0A0A", minHeight: "100vh", color: "#E8E8E0", paddingBottom: 80 }}>
-      {timer && <RestTimer seconds={timer} color={day.color} onClose={() => { setTimer(null); setNextTarget(null); }} onGo={() => {
+      {timer && <RestTimer key={timer.endsAt} endsAt={timer.endsAt} notifyBody={settings.notify ? restBody : null} color={day.color} onClose={() => { setTimer(null); setNextTarget(null); }} onGo={() => {
         setTimer(null);
         if (nextTarget) {
           const el = document.getElementById("set-" + nextTarget.exId + "-" + nextTarget.setIdx);
@@ -392,7 +882,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
 
       <div style={{ background: "#0D0D0D", padding: "10px 24px", borderBottom: "1px solid #1A1A1A", position: "sticky", top: 0, zIndex: 20 }}>
         <div style={{ maxWidth: 700, margin: "0 auto", display: "flex", gap: 6 }}>
-          {[["workouts", "💪 TRAIN"], ["daily", "📊 DAILY"], ["system", "🔥 BURN MAP"]]
+          {[["workouts", "💪 TRAIN"], ["daily", "📊 DAILY"], ["progress", "📈 STATS"], ["system", "🔥 BURN MAP"]]
             .concat(branding.showMethodTab !== false && coachPrinciples.length ? [["coachtake", "COACH'S TAKE"]] : [])
             .map(([v, lbl]) => (
             <button key={v} className="view-btn" onClick={() => setView(v)}
@@ -471,14 +961,16 @@ function WorkoutApp({ username, plan, onSignOut }) {
                   {secOpen && <div>
                     {sec.items.map((item, ii) => {
                       const key = si + "-" + ii;
-                      const exId = day.id + "-" + sec.name.slice(0,4) + "-" + ii;
+                      const exId = exIdOf(day, sec, ii);
                       const isOpen = expandedEx === key;
-                      const hasTip = item.tip || item.avoid || item.coachTake;
+                      const exKey = exKeyFromLabel(item.label);
+                      const hasHistory = isStrength && history.some((x) => x.key === exKey);
+                      const hasTip = item.tip || item.avoid || item.coachTake || hasHistory;
                       const nSets = itemSets(item);
                       const mode = exMode[exId] || "full";
                       const exLog = dayLog[exId];
                       const rest = itemRest(item);
-                      const pb = isStrength ? bestByExercise[exKeyFromLabel(item.label)] : null;
+                      const pb = isStrength ? bestByExercise[exKey] : null;
                       const allDone = isStrength && exLog && exLog.sets.length === nSets && exLog.sets.every((s) => s.done);
                       const isCurrent = isStrength && !allDone && exId === firstIncompleteExId;
                       const setsOpen = !allDone && isCurrent;
@@ -526,7 +1018,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
                                     padding: "4px 8px", borderRadius: 4, cursor: "pointer", fontFamily: "'DM Mono',monospace" }}>
                                   {mode === "full" ? "◉ WEIGHT+REPS · tap for quick" : "◉ QUICK CHECK · tap for full"}
                                 </button>
-                                <button onClick={() => setTimer(rest)}
+                                <button onClick={() => startRest(rest, nextTarget)}
                                   style={{ background: day.color + "1A", border: "1px solid " + day.color + "55", color: day.color, fontSize: 9, letterSpacing: 1,
                                     padding: "4px 10px", borderRadius: 4, cursor: "pointer", fontFamily: "'DM Mono',monospace" }}>
                                   ⏱ REST {rest}s
@@ -539,7 +1031,8 @@ function WorkoutApp({ username, plan, onSignOut }) {
                                     const s = (exLog && exLog.sets[sIdx]) || { w: "", r: "", done: false };
                                     const isNext = nextTarget && nextTarget.exId === exId && nextTarget.setIdx === sIdx;
                                     return (
-                                      <div key={sIdx} id={"set-" + exId + "-" + sIdx}
+                                      <div key={sIdx}>
+                                      <div id={"set-" + exId + "-" + sIdx}
                                         style={{ display: "flex", alignItems: "center", gap: 8, borderRadius: 6, padding: "2px 0",
                                           transition: "box-shadow 0.3s",
                                           boxShadow: isNext ? "0 0 0 2px " + day.color : "none",
@@ -550,9 +1043,11 @@ function WorkoutApp({ username, plan, onSignOut }) {
                                         <span style={{ color: "#444" }}>×</span>
                                         <input className="gym" inputMode="numeric" placeholder="reps" value={s.r}
                                           onChange={(e) => updateSet(exId, sIdx, "r", e.target.value, nSets)} style={{ flex: 1 }} />
-                                        <button onClick={() => { updateSet(exId, sIdx, "done", !s.done, nSets); if (!s.done) { setTimer(rest); setNextTarget(getNextTarget(exId, sIdx, nSets)); } else { setNextTarget(null); } }}
+                                        <button onClick={() => { updateSet(exId, sIdx, "done", !s.done, nSets); if (!s.done) { const next = getNextTarget(exId, sIdx, nSets); startRest(rest, next); setNextTarget(next); } else { setNextTarget(null); } }}
                                           style={{ width: 44, height: 44, borderRadius: 8, border: "none", cursor: "pointer", flexShrink: 0,
                                             background: s.done ? "#00E87A" : "#1A1A1A", color: s.done ? "#000" : "#555", fontSize: 18 }}>✓</button>
+                                      </div>
+                                      <PlateLine weight={s.w} item={item} settings={settings} />
                                       </div>
                                     );
                                   })}
@@ -564,7 +1059,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
                                     const isNext = nextTarget && nextTarget.exId === exId && nextTarget.setIdx === sIdx;
                                     return (
                                       <button key={sIdx} id={"set-" + exId + "-" + sIdx}
-                                        onClick={() => { updateSet(exId, sIdx, "done", !s.done, nSets); if (!s.done) { setTimer(rest); setNextTarget(getNextTarget(exId, sIdx, nSets)); } else { setNextTarget(null); } }}
+                                        onClick={() => { updateSet(exId, sIdx, "done", !s.done, nSets); if (!s.done) { const next = getNextTarget(exId, sIdx, nSets); startRest(rest, next); setNextTarget(next); } else { setNextTarget(null); } }}
                                         style={{ flex: 1, padding: "16px 10px", borderRadius: 8, border: isNext ? "2px solid " + day.color : "none", cursor: "pointer",
                                           background: s.done ? "#00E87A" : "#1A1A1A", color: s.done ? "#000" : (isNext ? day.color : "#666"), fontSize: 11, letterSpacing: 1,
                                           animation: isNext ? "nextPulse 1.2s ease-in-out infinite" : "none" }}>
@@ -588,6 +1083,8 @@ function WorkoutApp({ username, plan, onSignOut }) {
                               {item.avoid && (<div>
                                 <div style={{ fontSize: 9, letterSpacing: 2, color: "#FF6B6B", marginBottom: 4 }}>✗ AVOID</div>
                                 <div style={{ fontSize: 11, color: "#888", lineHeight: 1.7 }}>{item.avoid}</div></div>)}
+                              {hasHistory && <ExerciseTrend history={history} exKey={exKey} color={day.color}
+                                onOpen={() => { setGraphExercise(exKey); setProgressTab("graphs"); setView("progress"); window.scrollTo(0, 0); }} />}
                             </div>
                           )}
                         </div>
@@ -601,6 +1098,11 @@ function WorkoutApp({ username, plan, onSignOut }) {
         </React.Fragment>
       )}
 
+      {view === "progress" && (
+        <ProgressView tab={progressTab} onTab={setProgressTab} history={history} daily={daily} days={days} today={dk} accent={ACCENT}
+          overrides={overrides} settings={settings} onSettings={updateSettings} exercise={graphExercise} onExercise={setGraphExercise} />
+      )}
+
       {view === "daily" && (
         <div style={{ maxWidth: 700, margin: "0 auto", padding: "22px 20px 0" }}>
           <h2 style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 26, letterSpacing: 2, color: "#fff", marginBottom: 4 }}>TODAY'S NUMBERS</h2>
@@ -609,7 +1111,7 @@ function WorkoutApp({ username, plan, onSignOut }) {
             <div style={{ fontSize: 10, color: "#666" }}>Auto-saved on this device. Log daily for the trend line.</div>
             <button onClick={() => {
                 const data = {};
-                ["cz_log","cz_daily","cz_sections","cz_exmode"].forEach(k => {
+                ["cz_log","cz_daily","cz_sections","cz_exmode","cz_settings"].forEach(k => {
                   const v = localStorage.getItem(nsKey(k));
                   if (v) data[k] = JSON.parse(v);
                 });
