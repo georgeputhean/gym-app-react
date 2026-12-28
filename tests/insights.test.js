@@ -67,3 +67,9 @@ test("dates, streak, averages", () => {
   assert.equal(I.weekStreak(h, "2026-12-28"), 2);
   assert.deepEqual(I.movingAverage([{ date: "2026-12-01", v: 80 }, { date: "2026-12-02", v: 82 }, { date: "2026-12-20", v: 70 }], 7).map((p) => p.v), [80, 81, 70]);
 });
+test("best set: weight, then reps, weighted beats bodyweight", () => {
+  assert.deepEqual(I.bestSetOf([set(60, 8), set(60, 10), set("", 20), set(99, 5, false)]), { w: 60, r: 10 });
+  assert.equal(I.bestSetOf([{ w: "50", r: "", done: true }]), null);
+  assert.equal(I.isBetterSet(null, null), false);
+  assert.equal(I.isBetterSet({ w: 60, r: 10 }, { w: 60, r: 10 }), false);
+});
