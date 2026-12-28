@@ -1,6 +1,6 @@
 # IRONFORGE — Gym Tracker
 
-A gym tracker served as plain static files. There is no build step: React and Babel load from a CDN.
+A gym tracker served as plain static files. The website has no build step: React and Babel load from a CDN. The iPhone app is the same code in a native wrapper, see below.
 
 ## Features
 
@@ -58,3 +58,23 @@ npm run emulators
 ```
 
 This needs Java. Then run `localStorage.cz_emulator = "1"` in the browser console on localhost and reload.
+
+## iPhone app
+
+[Capacitor](https://capacitorjs.com) wraps the same `static/` code. `scripts/build-app.mjs` copies it to `www/` with the libraries and fonts bundled, so the app opens without a connection. `native/bridge.js` adds what a web page can't do: rest alerts with the phone locked, vibration, and the share sheet for exports.
+
+On a Mac with Xcode 26 and Node 22 or newer:
+
+```bash
+npm install
+```
+
+```bash
+npm run ios
+```
+
+Xcode opens. Under **App → Signing & Capabilities** choose your team, pick your iPhone at the top and press Run. Run `npm run ios` again after changing anything in `static/`.
+
+- The app ID is `com.georgeputhean.trainingapp`. It can't change after the first App Store upload. To change it, edit both `capacitor.config.json` and the bundle identifier in Xcode.
+- The app offers email sign-in only. Google needs a native plugin, and Apple then requires Sign in with Apple as well.
+- The **iOS** workflow builds the app on GitHub, runs checks in a simulator and saves screenshots.

@@ -1,0 +1,7 @@
+/* Keeps content clear of the notch, status bar and home indicator. Only in the iPhone app. */
+body { padding-top: env(safe-area-inset-top); -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+input, textarea { -webkit-user-select: text; user-select: text; }
+body::before { content: ""; position: fixed; top: 0; left: 0; right: 0; height: env(safe-area-inset-top); background: #111; z-index: 9990; }
+.tab-bar { top: env(safe-area-inset-top) !important; }
+.rest-timer { bottom: calc(16px + env(safe-area-inset-bottom)) !important; }
+.pb-banner { top: calc(70px + env(safe-area-inset-top)) !important; }

@@ -20,7 +20,7 @@
 <script src="plan-template.js?v=2"></script>
 <script src="insights.js?v=1"></script>
 <script src="sync.js?v=1"></script>
-<script src="cloud.js?v=1"></script>
+<script src="cloud.js?v=2"></script>
 <style>
   * { box-sizing: border-box; margin: 0; padding: 0; -webkit-tap-highlight-color: transparent; }
   html, body { background:#0A0A0A; }
@@ -233,7 +233,7 @@ function Fireworks({ colors }) {
 function PBBanner({ celebration, color }) {
   const prev = celebration.prev;
   return (
-    <div style={{ position: "fixed", top: 70, left: "50%", transform: "translateX(-50%)", zIndex: 9999, pointerEvents: "none",
+    <div className="pb-banner" style={{ position: "fixed", top: 70, left: "50%", transform: "translateX(-50%)", zIndex: 9999, pointerEvents: "none",
       background: "#0F0F0F", border: "1px solid #FFB80055", borderRadius: 10, padding: "12px 18px", maxWidth: "92vw",
       boxShadow: "0 8px 30px rgba(0,0,0,0.6)", textAlign: "center", animation: "pbpop 0.35s ease-out" }}>
       <div style={{ fontFamily: "'Bebas Neue', sans-serif", fontSize: 22, letterSpacing: 3, color: "#FFB800", lineHeight: 1 }}>
@@ -253,15 +253,18 @@ function PBBanner({ celebration, color }) {
 // ─── REST NOTIFICATIONS ───
 // Shown only while the app is in the background. sw.js exists because Android Chrome
 // refuses `new Notification()` and requires a service worker to show one.
-const notifySupported = "Notification" in window && "serviceWorker" in navigator;
+// The iPhone app has window.Native instead, and iOS delivers the alert (see native/bridge.js).
+const notifySupported = !!window.Native || ("Notification" in window && "serviceWorker" in navigator);
+const notifyAllowed = () => (window.Native ? Native.canNotify : notifySupported && Notification.permission === "granted");
 function enableNotifications() {
   if (!notifySupported) return Promise.resolve(false);
+  if (window.Native) return Native.askToNotify().catch((e) => { console.error(e); return false; });
   return Notification.requestPermission()
     .then((p) => p === "granted" && navigator.serviceWorker.register("sw.js").then(() => true))
     .catch((e) => { console.error(e); return false; });
 }
 function notifyRestDone(body) {
-  if (!notifySupported || Notification.permission !== "granted" || !document.hidden) return;
+  if (window.Native || !notifyAllowed() || !document.hidden) return;
   navigator.serviceWorker.ready
     .then((reg) => reg.showNotification("Rest done — go", { body, tag: "rest", renotify: true, vibrate: [200, 100, 200], icon: "icon-192.png" }))
     .catch((e) => console.error(e));
@@ -279,7 +282,8 @@ function RestTimer({ endsAt, color, notifyBody, onClose, onGo }) {
       if (next === 0 && !firedRef.current) {
         firedRef.current = true;
         clearInterval(t);
-        playBell();
+        // Coming back to the app after the alert already sounded: don't ring again.
+        if (!window.Native || Date.now() - endsAt < 3000) { playBell(); if (window.Native) Native.buzz(); }
         if (notifyBody) notifyRestDone(notifyBody);
       }
     }
@@ -287,9 +291,14 @@ function RestTimer({ endsAt, color, notifyBody, onClose, onGo }) {
     document.addEventListener("visibilitychange", tick);
     return () => { clearInterval(t); document.removeEventListener("visibilitychange", tick); };
   }, []);
+  useEffect(() => {
+    if (!window.Native || !notifyBody || endsAt <= Date.now()) return;
+    Native.scheduleRest(endsAt, notifyBody);
+    return () => { Native.cancelRest(); };
+  }, [notifyBody]);
   const done = left <= 0;
   return (
-    <div style={{ position: "fixed", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 50,
+    <div className="rest-timer" style={{ position: "fixed", bottom: 16, left: "50%", transform: "translateX(-50%)", zIndex: 50,
       background: done ? "#00E87A" : "#161616", color: done ? "#000" : "#fff",
       border: "1px solid " + (done ? "#00E87A" : color), borderRadius: 30, padding: "10px 18px",
       display: "flex", alignItems: "center", gap: 14, boxShadow: "0 6px 24px rgba(0,0,0,0.5)", minWidth: 200, justifyContent: "space-between" }}>
@@ -713,13 +722,14 @@ function NumField({ label, value, min = 0, max = 1000, onCommit }) {
 function ProgressSettings({ settings, onSettings }) {
   const [note, setNote] = useState("");
   // Permission can be revoked in the browser after the setting was saved.
-  const notifyOn = settings.notify && notifySupported && Notification.permission === "granted";
+  const notifyOn = settings.notify && notifyAllowed();
   function toggleNotify() {
     if (notifyOn) { onSettings({ notify: false }); return; }
     if (!notifySupported) { setNote("This browser can't show notifications. On iPhone, add the app to your Home Screen, open it from there and try again."); return; }
     enableNotifications().then((ok) => {
       onSettings({ notify: ok });
-      setNote(ok ? "" : "Notifications are blocked. Allow them for this site in your browser settings, then try again.");
+      setNote(ok ? "" : window.Native ? "Notifications are off for this app. Turn them on in the iPhone's Settings app, under Notifications."
+        : "Notifications are blocked. Allow them for this site in your browser settings, then try again.");
     });
   }
   function setTarget(m, i, n) {
@@ -737,7 +747,8 @@ function ProgressSettings({ settings, onSettings }) {
         <Pill on={notifyOn} color="#00E87A" onClick={toggleNotify}>{notifyOn ? "✓ Notifications on" : "Turn on notifications"}</Pill>
         {note && <div role="alert" style={{ fontSize: 10, color: "#FFB800", marginTop: 10, lineHeight: 1.7 }}>{note}</div>}
         <div style={{ fontSize: 10, color: "#888", marginTop: 10, lineHeight: 1.7 }}>
-          Tells you rest is over while you're in another app or tab. Phones can pause web apps when the screen locks. If that happens, the alert comes late, so keep the screen on when timing matters.
+          {window.Native ? "Tells you rest is over when the phone is locked or you're in another app."
+            : "Tells you rest is over while you're in another app or tab. Phones can pause web apps when the screen locks. If that happens, the alert comes late, so keep the screen on when timing matters."}
         </div>
       </div>
       <div style={cardStyle}>
@@ -851,7 +862,7 @@ function WorkoutApp({ session, plan, user, notice, account }) {
   useEffect(() => { saveLS(nsKey("cz_sections"), sectionsDone); }, [sectionsDone]);
   useEffect(() => { saveLS(nsKey("cz_settings"), savedSettings); }, [savedSettings]);
   useEffect(() => {
-    if (settings.notify && notifySupported) navigator.serviceWorker.register("sw.js").catch((e) => console.error(e));
+    if (settings.notify && notifySupported && !window.Native) navigator.serviceWorker.register("sw.js").catch((e) => console.error(e));
   }, [settings.notify]);
 
   const syncStatus = useCloudSync({
@@ -866,7 +877,11 @@ function WorkoutApp({ session, plan, user, notice, account }) {
 
   // Entries carry the exercise name (`n`) so history survives plan edits; exId is only a position.
   const nameOf = (exId) => { const x = strengthOrder.find((s) => s.exId === exId); return x ? { n: x.label } : {}; };
-  function startRest(seconds, next) { setTimer({ endsAt: Date.now() + seconds * 1000, next: next || null }); }
+  function startRest(seconds, next) {
+    setTimer({ endsAt: Date.now() + seconds * 1000, next: next || null });
+    // In the iPhone app, ask once, the first time an alert would be useful.
+    if (window.Native && savedSettings.notify === undefined) enableNotifications().then((ok) => updateSettings({ notify: ok }));
+  }
   function updateSet(exId, setIdx, field, val, totalSets) {
     setLog((prev) => {
       const d = Object.assign({}, prev[dk] || {});
@@ -1002,7 +1017,7 @@ function WorkoutApp({ session, plan, user, notice, account }) {
         </div>
       </div>
 
-      <div style={{ background: "#0D0D0D", padding: "10px 24px", borderBottom: "1px solid #1A1A1A", position: "sticky", top: 0, zIndex: 20 }}>
+      <div className="tab-bar" style={{ background: "#0D0D0D", padding: "10px 24px", borderBottom: "1px solid #1A1A1A", position: "sticky", top: 0, zIndex: 20 }}>
         <div style={{ maxWidth: 700, margin: "0 auto", display: "flex", gap: 6 }}>
           {[["workouts", "💪 TRAIN"], ["daily", "📊 DAILY"], ["progress", "📈 STATS"], ["system", "🔥 BURN MAP"]]
             .concat(branding.showMethodTab !== false && coachPrinciples.length ? [["coachtake", "COACH'S TAKE"]] : [])
@@ -1239,10 +1254,13 @@ function WorkoutApp({ session, plan, user, notice, account }) {
                   const v = localStorage.getItem(nsKey(k));
                   if (v) data[k] = JSON.parse(v);
                 });
-                const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+                const text = JSON.stringify(data, null, 2);
+                const fileName = username.replace(/[^\w-]+/g, "-") + "-data-" + new Date().toISOString().slice(0,10) + ".json";
+                if (window.Native) { Native.saveFile(fileName, text).catch((e) => console.error(e)); return; } // also fires when sharing is cancelled
+                const blob = new Blob([text], { type: "application/json" });
                 const a = document.createElement("a");
                 a.href = URL.createObjectURL(blob);
-                a.download = username + "-data-" + new Date().toISOString().slice(0,10) + ".json";
+                a.download = fileName;
                 a.click();
                 URL.revokeObjectURL(a.href);
               }}
@@ -1485,6 +1503,7 @@ function AuthForm({ mode, onMode, onSignedIn }) {
         <button type="button" style={linkButton} onClick={() => go(signup ? "login" : "signup")}>{signup ? "I already have an account" : "Create an account"}</button>
         {!signup && <button type="button" style={linkButton} onClick={() => go("reset")}>Forgot password?</button>}
       </div>
+      {!signup && window.Native && <p style={Object.assign({}, bodyText, { marginTop: 8 })}>Signed up with Google on the website? Use “Forgot password?” with the same email to set a password for the app.</p>}
     </div>
   );
 }

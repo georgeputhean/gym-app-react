@@ -19,10 +19,14 @@
   };
   // Turn a button on after enabling the provider in Firebase → Authentication → Sign-in method.
   const PROVIDERS = { google: true, apple: false };
+  // Google refuses to sign people in inside an app's web view; that needs a native plugin.
+  // Apple also requires an equivalent to Google sign-in, so the app offers email only for now.
+  if (window.Native) PROVIDERS.google = PROVIDERS.apple = false;
 
   if (!window.firebase) { window.Cloud = { available: false, PROVIDERS, onUser: () => () => {} }; return; }
 
-  firebase.initializeApp(firebaseConfig);
+  const app = firebase.initializeApp(firebaseConfig);
+  if (window.prepareAuth) window.prepareAuth(app);
   const db = firebase.firestore();
   const auth = firebase.auth();
   // Local testing: `npm run emulators`, then localStorage.cz_emulator = "1" in the browser.

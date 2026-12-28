@@ -1,0 +1,8 @@
+{
+  "appId": "com.georgeputhean.trainingapp",
+  "appName": "Training App",
+  "webDir": "www",
+  "backgroundColor": "#0A0A0A",
+  "ios": { "contentInset": "never" },
+  "plugins": { "LocalNotifications": { "presentationOptions": [] } }
+}
